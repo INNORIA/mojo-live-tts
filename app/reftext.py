@@ -57,18 +57,36 @@ async def request_transcript(
     headers: dict[str, str] = {}
     if getattr(settings, "internal_ai_key", None):
         headers["Authorization"] = f"Bearer {settings.internal_ai_key}"
-    try:
-        raw = await asyncio.to_thread(sample_path.read_bytes)
+    raw = await asyncio.to_thread(sample_path.read_bytes)
+    url = base_url if base_url.endswith("/transcriptions") else f"{base_url}/audio/transcriptions"
+
+    async def _post(lang: Optional[str]) -> Optional[str]:
         files = {"file": (sample_path.name or "sample.mp3", raw, "application/octet-stream")}
         data: dict[str, Any] = {"model": settings.asr_model}
-        if language:
-            data["language"] = language
-        url = base_url if base_url.endswith("/transcriptions") else f"{base_url}/audio/transcriptions"
+        if lang:
+            data["language"] = lang
         response = await http.post(url, files=files, data=data, headers=headers)
         response.raise_for_status()
         text = str((response.json() or {}).get("text") or "").strip()
         return text or None
+
+    try:
+        return await _post(language)
     except Exception as exc:
+        # Some ASR backends reject certain language codes (e.g. Cohere has no 'hi').
+        # Retry once with auto-detection before giving up.
+        if language:
+            logger.info(
+                "Internal ASR rejected language %s for %s (%s); retrying with auto-detect",
+                language,
+                sample_path.name,
+                exc,
+            )
+            try:
+                return await _post(None)
+            except Exception as exc2:
+                logger.warning("Internal ASR transcript failed for %s: %s", sample_path.name, exc2)
+                return None
         logger.warning("Internal ASR transcript failed for %s: %s", sample_path.name, exc)
         return None
 
