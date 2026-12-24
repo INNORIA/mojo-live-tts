@@ -313,7 +313,7 @@ input[type="checkbox"] {
 
 .btn-primary {
   background: linear-gradient(135deg, var(--accent), #5b7cff 55%, var(--accent-2));
-  border: none;
+  border: 1px solid transparent;
   color: #060812;
   font-weight: 700;
   box-shadow: 0 8px 26px rgba(124, 92, 255, 0.32);
@@ -321,7 +321,7 @@ input[type="checkbox"] {
 
 .btn-primary:hover {
   background: linear-gradient(135deg, #8f74ff, #6a88ff 55%, #3ddcf3);
-  border: none;
+  border-color: transparent;
 }
 
 .btn-danger {
@@ -1028,6 +1028,24 @@ details.advanced[open] summary {
   font-size: 19px;
 }
 
+/* Đồng bộ chiều cao controls trong hàng thao tác đầu tab */
+.admin-head .row {
+  align-items: center;
+}
+.admin-head .row .btn,
+.admin-head .row select,
+.admin-head .row input {
+  height: 38px;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 1;
+  font-size: 13.5px;
+}
+.admin-head .row select {
+  padding-left: 11px;
+  padding-right: 30px;
+}
+
 .kpi-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
@@ -1235,15 +1253,21 @@ hr.sep {
 @media (max-width: 860px) {
   .admin-shell {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: start;
   }
   .sidebar {
     position: static;
+    top: auto;
     height: auto;
+    align-self: start;
+    align-items: center;
     border-right: none;
     border-bottom: 1px solid var(--border-soft);
     display: flex;
     gap: 4px;
     overflow-x: auto;
+    overflow-y: hidden;
     padding: 10px 12px;
   }
   .nav-group {
@@ -1251,6 +1275,8 @@ hr.sep {
   }
   .nav-btn {
     width: auto;
+    flex: 0 0 auto;
+    min-height: 38px;
     white-space: nowrap;
     margin-bottom: 0;
   }
