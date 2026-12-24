@@ -266,7 +266,9 @@ class KeyCreateIn(BaseModel):
     expires_at: Optional[datetime] = Field(None, description="ISO-8601 expiry (UTC if no timezone).")
     expires_in_days: Optional[int] = Field(None, ge=1, le=3650, description="Alternative to expires_at.")
     rate_limit_rpm: Optional[int] = Field(None, ge=1, le=100000, description="Requests per minute (default from server).")
-    monthly_char_limit: Optional[int] = Field(None, ge=1, description="Characters per UTC month; null = unlimited.")
+    monthly_char_limit: Optional[int] = Field(None, ge=1, description="TTS characters per UTC month; null = unlimited.")
+    monthly_asr_seconds_limit: Optional[int] = Field(None, ge=1, description="ASR audio seconds per UTC month; null = unlimited.")
+    monthly_llm_tokens_limit: Optional[int] = Field(None, ge=1, description="LLM input+output tokens per UTC month; null = unlimited.")
     notes: Optional[str] = Field(None, max_length=1000)
 
     @field_validator("name")
@@ -291,6 +293,24 @@ class KeyCreateIn(BaseModel):
         return self
 
 
+class RuntimeConfigIn(BaseModel):
+    """Admin patch for ASR/LLM service units and TTS default speed knobs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    llm_mode: Optional[Literal["local", "external"]] = None
+    llm_model: Optional[str] = Field(None, max_length=150)
+    llm_external_base_url: Optional[str] = Field(None, max_length=500)
+    asr_model: Optional[str] = Field(None, max_length=150)
+    llm_gpu_utilization: Optional[float] = Field(None, ge=0.05, le=0.95)
+    asr_gpu_utilization: Optional[float] = Field(None, ge=0.05, le=0.95)
+    default_num_step: Optional[int] = Field(None, ge=1, le=200)
+    deploy: bool = Field(
+        False,
+        description="Dispatch GitHub Actions to recreate local ASR/LLM containers with the new models.",
+    )
+
+
 class KeyUpdateIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -298,6 +318,8 @@ class KeyUpdateIn(BaseModel):
     expires_at: Optional[datetime] = None
     rate_limit_rpm: Optional[int] = Field(None, ge=1, le=100000)
     monthly_char_limit: Optional[int] = Field(None, ge=1)
+    monthly_asr_seconds_limit: Optional[int] = Field(None, ge=1)
+    monthly_llm_tokens_limit: Optional[int] = Field(None, ge=1)
     notes: Optional[str] = Field(None, max_length=1000)
 
     @field_validator("name")

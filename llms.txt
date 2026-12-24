@@ -1,22 +1,27 @@
-# Mojo TTS
+# Mojo (TTS · ASR · LLM)
 
-> Self-hosted multilingual text-to-speech API powered by OmniVoice (fork INNORIA/Mj-OmniVoice).
-> Native `/v1` API + OpenAI-compatible `/v1/audio/speech`; catalog of 2,689 voices with
-> auto / design / clone modes; API keys with rate limits, monthly character quota, idempotency
-> and full usage metering. Admin web at /admin, user studio at /.
+> Self-hosted low-latency robot conversation API on one GPU: OmniVoice TTS with
+> per-sentence audio streaming (`/v1/tts/stream`), Cohere Transcribe 2.0 ASR
+> (`/v1/audio/transcriptions`), and Qwen3 / external OpenAI-compatible LLM
+> (`/v1/chat/completions`). One API key, three independent monthly quotas:
+> TTS = text characters, ASR = audio seconds, LLM = input+output tokens.
+> 2,689-voice catalog with auto / design / clone modes. Admin web at /admin,
+> user studio at /. No `/v1/agent/converse` orchestration endpoint yet.
 
 ## Essentials
 
-- Base URL: use the server address provided by the operator (e.g. http://localhost:8000).
+- Base URL: use the server address provided by the operator (e.g. https://tts.mate.ai.vn).
 - Auth: `Authorization: Bearer mjk_...` (API keys issued in /admin; shown once).
-- Model: `mojo-tts-1` (aliases: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`).
+- Models: TTS `mojo-tts-1` (aliases: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`);
+  ASR `cohere` (CohereLabs/cohere-transcribe-2.0-vllm, Nano option available);
+  LLM `Qwen/Qwen3-14B-AWQ` by default (admin can switch presets or external URL).
 - Health: `GET /readyz` (public, 200 = ready), `GET /healthz`.
 - OpenAPI: `/openapi.json` — Swagger UI: `/docs` — Full agent guide: `/agent-guide.md`
   (also `/AGENTS.md`, repository `docs/AGENT_GUIDE.md`).
 - Errors: always `{"error":{"code","message","type","param","request_id"}}`; every response
   has `X-Request-Id`. Log `error.code` + `error.request_id`.
 
-## Synthesize speech
+## Synthesize speech (TTS)
 
 - Native: `POST /v1/tts`
   Body: `{ "text": "...", "voice_id": "<catalog id>", "instruct": null, "language": "vi",
@@ -26,7 +31,8 @@
     `voice_id` and `instruct` are mutually exclusive (422). Unknown body fields → 422.
   - `text`: 1..5000 chars (MOJO_MAX_TEXT_CHARS); `response_format`: mp3 (default), wav,
     flac, opus, aac, pcm (24 kHz mono s16le); `speed` 0.5..1.5; `duration` 0.5..300 s
-    (overrides speed).
+    (overrides speed); `options.num_step` 16..32 for lower latency (default engine 32,
+    overridable by admin `default_num_step`).
   - `instruct` (design) must use OmniVoice keywords, e.g.
     `"female, young adult, moderate pitch, british accent"`. Free-form prose is rejected
     with `400 engine_rejected_request`.
@@ -44,6 +50,40 @@
   payload → 409 `idempotency_conflict`; in progress → 409 `idempotency_in_progress` (retry
   after 1s); audio expired → 409 `idempotency_result_unavailable`.
 
+## Streaming speech (per sentence, low TTFA)
+
+- `POST /v1/tts/stream` — same JSON body as `/v1/tts`.
+- Content negotiation: `Accept: application/x-ndjson` (default, one JSON per line) or
+  `Accept: text/event-stream` (SSE `data: <json>\n\n`). Headers include `Cache-Control: no-store`,
+  `X-Accel-Buffering: no`, `X-Mojo-Request-Id`, `X-Mojo-Mode`, `X-RateLimit-*`, `X-Mojo-Quota-*`.
+- Frames:
+  - `{"type":"chunk","index":0,"text":"...","audio":"<base64 PCM16 24kHz mono>",
+    "sample_rate":24000,"duration_seconds":...}` — decode base64, append in `index` order.
+  - `{"type":"done","request_id":"req_...","audio_duration_seconds":...,"chunks":N}`
+  - `{"type":"error","code":"...","message":"..."}`
+- Quota is charged in TTS text characters like `/v1/tts`; complete audio is concatenated and
+  stored for `/v1/usage/requests/{id}/audio`.
+
+## ASR (audio → text, billed in audio seconds)
+
+- `POST /v1/audio/transcriptions` — multipart form: `file` (required, max 50 MiB /
+  `MOJO_ASR_MAX_FILE_BYTES`), optional `model`, `language` (e.g. `vi`),
+  `response_format` = `json|text|srt|vtt|verbose_json`, `prompt`, `temperature`,
+  `timestamp_granularities` (`word`, `segment`).
+- Response: upstream body passthrough; headers `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`,
+  `X-Mojo-Usage-Value` (seconds), `X-Mojo-Quota-*`, `X-RateLimit-*`.
+- Metered in `tts_requests` with `service='asr'`; quota `monthly_asr_seconds_limit`.
+
+## LLM (chat, billed in input+output tokens)
+
+- `POST /v1/chat/completions` — OpenAI-compatible JSON (`messages`, `model`, `stream`, ...).
+  `model` defaults to the server's configured LLM.
+- `stream: true` → SSE passthrough; `stream_options.include_usage` is forced true so exact
+  token counts are metered (falls back to input/output text estimate if absent).
+- Headers: `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`, `X-Mojo-Usage-Value` (tokens;
+  JSON mode), `X-RateLimit-*`; SSE final chunk carries usage.
+- Metered in `tts_requests` with `service='llm'`; quota `monthly_llm_tokens_limit`.
+
 ## Voices
 
 - `GET /v1/voices` (public) — query: `q`, `language` (e.g. vi, en), `gender` (male/female),
@@ -52,36 +92,43 @@
 - `GET /v1/voices/facets` — counts for filters.
 - `GET /v1/voices/{voice_id}` — voice detail (`sample.preview_url` = `/v1/voices/{id}/sample`).
 - `GET /v1/voices/{voice_id}/sample` — sample audio (proxied, cached, ETag).
-- Clone a voice only if `cloneable=true`. If `sample.has_transcript=false`, server ASR must be
-  enabled (`MOJO_OMNIVOICE_ENABLE_ASR=1`); otherwise `400 voice_not_cloneable`.
+- Clone a voice only if `cloneable=true`. If `sample.has_transcript=false`, the server needs
+  ASR available (internal Cohere ASR or `MOJO_OMNIVOICE_ENABLE_ASR=1`); otherwise
+  `400 voice_not_cloneable`.
 - Example Vietnamese male voice with transcript: `000ed103-4f38-56bf-a455-76e33ca09484`
   ("Anh Dũng") — discover voices via the API instead of hard-coding ids.
 
 ## Usage & limits
 
-- `GET /v1/me` — key info, all-time/month usage, quota, rate limit, model.
+- `GET /v1/me` — key info, all-time/month usage, `quota` (TTS), `quotas` (tts/asr/llm),
+  rate limit, model.
 - `GET /v1/usage/summary?days=14` — summary metrics, daily series, top voices, breakdown by
-  format/mode/source, quota, rate limit.
-- `GET /v1/usage/requests?status=&mode=&format=&voice_id=&days=&limit=&offset=` — request list.
-- `GET /v1/usage/requests/{id}` — detail with text, timings, audio sha256.
+  format/mode/source, `by_service`, quotas, rate limit.
+- `GET /v1/usage/requests?service=tts|asr|llm&status=&mode=&format=&voice_id=&days=&limit=&offset=`
+  — request list.
+- `GET /v1/usage/requests/{id}` — detail with text, timings, service, usage_value, audio sha256.
 - `GET /v1/usage/requests/{id}/audio` — download stored audio (`?download=true`); 404
   `audio_not_available` when expired (default retention 14 days).
-- Rate limit: sliding 60s window per key (`MOJO_DEFAULT_RATE_LIMIT_RPM`, default 60).
-  Monthly character quota: UTC calendar month, counts succeeded + in-flight requests.
-  Over limit → 429 (`rate_limit_exceeded` / `quota_exceeded`) with `Retry-After`.
+- Rate limit: sliding 60s window per key shared by all 3 services (`MOJO_DEFAULT_RATE_LIMIT_RPM`,
+  default 60). Monthly quotas are UTC calendar month, independent per service, counting
+  succeeded + in-flight requests. Over limit → 429 (`rate_limit_exceeded` / `quota_exceeded`)
+  with `Retry-After` and `X-Mojo-Quota-*`.
 
 ## Error codes (common)
 
-- 400: `engine_rejected_request`, `voice_not_cloneable`, `invalid_request`
+- 400: `engine_rejected_request`, `voice_not_cloneable`, `invalid_request`, `asr_failed`,
+  `llm_failed`, `empty_audio`
 - 401: `unauthenticated`, `invalid_api_key`, `key_revoked`, `key_expired`
 - 403: `csrf_failed` (cookie write endpoints; send `X-CSRF-Token` from `/me`)
 - 404: `model_not_found`, `voice_not_found`, `request_not_found`, `audio_not_available`
-- 409: `idempotency_conflict`, `idempotency_in_progress`, `idempotency_result_unavailable`
-- 422: `invalid_request` (check `param`), `text_too_long`, `missing_instructions`
+- 409: `idempotency_conflict`, `idempotency_in_progress`, `idempotency_result_unavailable`,
+  `deploy_not_configured`
+- 413: `payload_too_large` (ASR audio over limit)
+- 422: `invalid_request` (check `param`), `text_too_long`, `missing_instructions`, `invalid_config`
 - 429: `rate_limit_exceeded`, `quota_exceeded`, `too_many_attempts`
 - 500: `synthesis_failed`, `audio_encoding_failed`, `internal_error`
-- 502: `sample_unavailable`, `voices_sync_failed`
-- 503: `engine_unavailable`; 504: `engine_timeout`
+- 502: `sample_unavailable`, `voices_sync_failed`, `deploy_failed`
+- 503: `engine_unavailable`, `asr_unavailable`, `llm_unavailable`; 504: `engine_timeout`
 - Retry with the same `Idempotency-Key` and exponential backoff on network errors, 429
   (honor `Retry-After`), 503, 504. Do not retry 400/401/403/404/422 without fixing the request.
 
@@ -90,14 +137,19 @@
 - `/` user studio: `POST /api/user/login` `{api_key}` → cookie + `csrf_token`; then
   `GET /api/user/me`, `POST /api/user/tts` (cookie + `X-CSRF-Token`), usage/requests/audio.
 - `/admin` admin panel: `POST /api/admin/login` `{username,password}` → cookie + `csrf_token`.
-  Key management: `GET/POST /api/admin/keys`, `GET/PATCH /api/admin/keys/{id}`,
-  `POST /api/admin/keys/{id}/revoke`, `POST /api/admin/keys/{id}/rotate`
-  (write calls need `X-CSRF-Token`; new `api_key` is returned only on create/rotate).
+  Key management (with per-service quota fields `monthly_char_limit`,
+  `monthly_asr_seconds_limit`, `monthly_llm_tokens_limit`): `GET/POST /api/admin/keys`,
+  `GET/PATCH /api/admin/keys/{id}`, `POST /api/admin/keys/{id}/revoke`,
+  `POST /api/admin/keys/{id}/rotate` (write calls need `X-CSRF-Token`; new `api_key` returned
+  only on create/rotate).
   Monitoring: `/api/admin/overview`, `/api/admin/requests`, `/api/admin/audit`,
   `/api/admin/voices/status`, `POST /api/admin/voices/sync`, `/api/admin/system`,
   `POST /api/admin/engine/reload`, `POST /api/admin/playground/tts`.
+  Runtime config: `GET/PUT /api/admin/runtime-config` (LLM local/external, ASR/LLM model,
+  GPU utilization, TTS `default_num_step`; `deploy: true` dispatches GitHub Actions to
+  recreate `mojo-asr` / `mojo-llm`).
 
-## Minimal example
+## Minimal examples
 
 ```bash
 curl -s -X POST "$BASE_URL/v1/tts" \
@@ -105,6 +157,17 @@ curl -s -X POST "$BASE_URL/v1/tts" \
   -H "Idempotency-Key: demo-0001" \
   -d '{"text":"Xin chào, đây là Mojo TTS.","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484","language":"vi","response_format":"mp3"}' \
   -o hello.mp3 -D -
+
+curl -N -X POST "$BASE_URL/v1/tts/stream" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Chào bạn. Hôm nay thời tiết thế nào?","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484"}'
+
+curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $MOJO_KEY" -F "file=@audio.wav" -F "language=vi"
+
+curl -s -X POST "$BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Xin chào"}]}'
 ```
 
 More: `/agent-guide.md`, `/AGENTS.md`, `/openapi.json`.

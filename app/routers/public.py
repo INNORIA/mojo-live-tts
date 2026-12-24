@@ -6,9 +6,10 @@ import asyncio
 import hashlib
 import mimetypes
 from datetime import timedelta
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 
-from fastapi import APIRouter, Depends, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Response, UploadFile
+from fastapi.responses import StreamingResponse
 
 from app.config import MODEL_ID, VALID_FORMATS
 from app.db import APIKey, TTSRequest
@@ -94,7 +95,8 @@ def _model_payload(settings: object) -> dict:
             "tts": True,
             "voice_clone": True,
             "voice_design": True,
-            "streaming": False,
+            "streaming": True,
+            "streaming_endpoint": "/v1/tts/stream",
             "openai_compatible": "/v1/audio/speech",
         },
     }
@@ -248,6 +250,66 @@ async def synthesize(
 
 
 @router.post(
+    "/tts/stream",
+    summary="Synthesize speech as per-sentence streamed audio (NDJSON or SSE)",
+    responses={
+        200: {"description": "NDJSON lines or SSE events with base64 PCM16 audio chunks."},
+        400: {"description": "Invalid request (error envelope)."},
+        401: {"description": "Missing or invalid API key."},
+        404: {"description": "unknown_model / voice_not_found"},
+        409: {"description": "Idempotency conflict or request still in progress."},
+        422: {"description": "Validation error."},
+        429: {"description": "Rate limit or monthly character quota exceeded."},
+    },
+)
+async def synthesize_stream(
+    payload: TTSRequestIn,
+    request: Request,
+    key: APIKey = Depends(require_bearer),
+):
+    services = get_services(request)
+    job = build_native_job(
+        payload,
+        settings=services.settings,
+        source="api",
+        idempotency_key=request.headers.get("idempotency-key"),
+        client_ip=client_ip(request, services.settings),
+        user_agent=request_user_agent(request),
+    )
+    replay, session = await services.tts.prepare_stream(job, key=key)
+    if replay is not None:
+        return replay
+
+    accept = (request.headers.get("accept") or "").lower()
+    sse = "text/event-stream" in accept
+    media_type = "text/event-stream" if sse else "application/x-ndjson"
+    headers = {
+        "Cache-Control": "no-store",
+        "X-Accel-Buffering": "no",
+        "X-Mojo-Request-Id": session["row_id"],
+        "X-Mojo-Mode": job.mode,
+    }
+    rate_limit = session["rate_limit"]
+    if rate_limit is not None:
+        headers["X-RateLimit-Limit"] = str(rate_limit.limit)
+        headers["X-RateLimit-Remaining"] = str(rate_limit.remaining)
+        headers["X-RateLimit-Reset"] = str(rate_limit.reset_after)
+    quota = session["quota"]
+    if quota:
+        limit = quota.get("limit")
+        remaining = quota.get("remaining")
+        headers["X-Mojo-Quota-Limit"] = "unlimited" if quota.get("unlimited") else str(limit)
+        headers["X-Mojo-Quota-Used"] = str(quota.get("used", 0))
+        headers["X-Mojo-Quota-Remaining"] = "unlimited" if quota.get("unlimited") else str(remaining)
+        headers["X-Mojo-Quota-Reset"] = str(quota.get("resets_at") or "")
+    return StreamingResponse(
+        services.tts.stream_frames(session, sse=sse),
+        media_type=media_type,
+        headers=headers,
+    )
+
+
+@router.post(
     "/audio/speech",
     summary="Synthesize speech (OpenAI-compatible)",
     response_class=Response,
@@ -270,6 +332,80 @@ async def openai_speech(
 
 
 # ---------------------------------------------------------------------------
+# ASR + LLM (OpenAI-compatible, separately metered service units)
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/audio/transcriptions",
+    summary="Transcribe audio (OpenAI-compatible, billed in audio seconds)",
+    responses={
+        200: {"description": "Transcription JSON or plain text (response_format)."},
+        400: {"description": "Invalid audio or upstream rejection."},
+        401: {"description": "Missing or invalid API key."},
+        413: {"description": "Audio file exceeds the size limit."},
+        429: {"description": "Rate limit or monthly ASR seconds quota exceeded."},
+        503: {"description": "ASR service unavailable."},
+    },
+)
+async def audio_transcriptions(
+    request: Request,
+    file: UploadFile = File(..., description="Audio file (mp3, wav, flac, ogg, webm, m4a, …)."),
+    model: Optional[str] = Form(None, description="ASR model id (defaults to the server model)."),
+    language: Optional[str] = Form(None, description="ISO language hint, e.g. `vi`."),
+    response_format: Literal["json", "text", "srt", "vtt", "verbose_json"] = Form("json"),
+    prompt: Optional[str] = Form(None, description="Optional context / hotwords."),
+    temperature: Optional[float] = Form(None, ge=0.0, le=1.0),
+    timestamp_granularities: Optional[list[str]] = Form(None, description="`word` and/or `segment` (verbose_json)."),
+    key: APIKey = Depends(require_bearer),
+) -> Response:
+    services = get_services(request)
+    file_bytes = await file.read()
+    form: dict[str, Any] = {
+        "model": model,
+        "language": language,
+        "response_format": response_format,
+        "prompt": prompt,
+        "temperature": temperature,
+        "timestamp_granularities": timestamp_granularities,
+    }
+    return await services.units.transcribe(
+        file_bytes=file_bytes,
+        filename=file.filename or "audio",
+        content_type=file.content_type or "application/octet-stream",
+        form=form,
+        key=key,
+        client_ip=client_ip(request, services.settings),
+        user_agent=request_user_agent(request),
+    )
+
+
+@router.post(
+    "/chat/completions",
+    summary="Chat completions (OpenAI-compatible, billed in input+output tokens)",
+    responses={
+        200: {"description": "Completion JSON, or SSE stream when `stream: true`."},
+        400: {"description": "Invalid request or upstream rejection."},
+        401: {"description": "Missing or invalid API key."},
+        429: {"description": "Rate limit or monthly LLM token quota exceeded."},
+        503: {"description": "LLM service unavailable."},
+    },
+)
+async def chat_completions(
+    request: Request,
+    body: dict[str, Any] = Body(..., description="OpenAI chat completions request body."),
+    key: APIKey = Depends(require_bearer),
+) -> Response:
+    services = get_services(request)
+    return await services.units.chat_completions(
+        body=body,
+        key=key,
+        client_ip=client_ip(request, services.settings),
+        user_agent=request_user_agent(request),
+    )
+
+
+# ---------------------------------------------------------------------------
 # Key introspection + usage
 # ---------------------------------------------------------------------------
 
@@ -283,6 +419,7 @@ async def _me_payload(services: Services, key: APIKey) -> dict:
         "object": "api_key",
         **key_info(key, include_usage=True, usage=usage),
         "quota": quota,
+        "quotas": {svc: await quota_snapshot(services.db, key, None, svc) for svc in ("tts", "asr", "llm")},
         "rate_limit": {"limit_rpm": rpm, "remaining": remaining, "reset_after_seconds": reset_after},
         "model": MODEL_ID,
     }
@@ -310,6 +447,7 @@ async def usage_summary(
 async def usage_requests(
     request: Request,
     status: Optional[Literal["queued", "processing", "succeeded", "failed"]] = Query(None),
+    service: Optional[Literal["tts", "asr", "llm"]] = Query(None, description="Filter by service unit."),
     mode: Optional[Literal["auto", "design", "clone"]] = Query(None),
     response_format: Optional[str] = Query(None, alias="format", description="Filter by output format."),
     voice_id: Optional[str] = Query(None, max_length=64),
@@ -322,6 +460,8 @@ async def usage_requests(
     conditions = [TTSRequest.api_key_id == key.id]
     if status:
         conditions.append(TTSRequest.status == status)
+    if service:
+        conditions.append(TTSRequest.service == service)
     if mode:
         conditions.append(TTSRequest.mode == mode)
     if response_format:

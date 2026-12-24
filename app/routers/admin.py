@@ -29,12 +29,22 @@ from app.routers._shared import (
     query_requests,
     serve_request_audio,
 )
+from app.runtimeconfig import (
+    ASR_PRESETS,
+    LLM_PRESETS,
+    apply_config,
+    load_config,
+    save_config,
+    trigger_deploy,
+    validate_config,
+)
 from app.schemas import (
     AdminLoginIn,
     KeyCreateIn,
     KeyRevokeIn,
     KeyUpdateIn,
     LoginOut,
+    RuntimeConfigIn,
     TTSRequestIn,
 )
 from app.security import (
@@ -49,6 +59,7 @@ from app.services import Services
 from app.timeutil import iso_utc, parse_date_param, period_bounds, utcnow
 from app.tts import build_native_job
 from app.usage import (
+    SERVICES,
     aggregate_rows,
     key_info,
     key_usage_stats,
@@ -284,6 +295,8 @@ async def admin_overview(
         TTSRequest.id,
         TTSRequest.created_at,
         TTSRequest.status,
+        TTSRequest.service,
+        TTSRequest.usage_value,
         TTSRequest.text_chars,
         TTSRequest.audio_duration_seconds,
         TTSRequest.audio_bytes,
@@ -397,6 +410,7 @@ async def admin_overview(
         "by_format": stats["by_format"],
         "by_mode": stats["by_mode"],
         "by_source": stats["by_source"],
+        "by_service": stats["by_service"],
         "top_keys": top_keys,
         "keys_summary": keys_summary,
         "recent_errors": recent_errors,
@@ -500,6 +514,16 @@ async def create_key(
             if payload.monthly_char_limit is not None
             else settings.default_monthly_char_limit
         ),
+        monthly_asr_seconds_limit=(
+            payload.monthly_asr_seconds_limit
+            if payload.monthly_asr_seconds_limit is not None
+            else settings.default_monthly_asr_seconds_limit
+        ),
+        monthly_llm_tokens_limit=(
+            payload.monthly_llm_tokens_limit
+            if payload.monthly_llm_tokens_limit is not None
+            else settings.default_monthly_llm_tokens_limit
+        ),
         notes=payload.notes,
         session_version=1,
     )
@@ -521,6 +545,8 @@ async def create_key(
             "expires_at": iso_utc(expires_at),
             "rate_limit_rpm": key.rate_limit_rpm,
             "monthly_char_limit": key.monthly_char_limit,
+            "monthly_asr_seconds_limit": key.monthly_asr_seconds_limit,
+            "monthly_llm_tokens_limit": key.monthly_llm_tokens_limit,
         },
     )
     return {
@@ -528,6 +554,7 @@ async def create_key(
         "api_key": raw,
         "key": key_info(key),
         "quota": await quota_snapshot(services.db, key),
+        "quotas": {svc: await quota_snapshot(services.db, key, None, svc) for svc in SERVICES},
         "warning": "Store this API key now — it is shown only once.",
     }
 
@@ -557,6 +584,7 @@ async def get_key(
         "key": key_info(key, include_usage=True, usage=usage),
         "usage": usage,
         "quota": quota,
+        "quotas": {svc: await quota_snapshot(services.db, key, None, svc) for svc in SERVICES},
         "rate_limit": {
             "limit_rpm": rpm,
             "remaining": remaining,
@@ -602,10 +630,11 @@ async def update_key(
         if "rate_limit_rpm" in data and data["rate_limit_rpm"] is not None:
             key.rate_limit_rpm = int(data["rate_limit_rpm"])
             changes["rate_limit_rpm"] = key.rate_limit_rpm
-        if "monthly_char_limit" in data:
-            value = data["monthly_char_limit"]
-            key.monthly_char_limit = int(value) if value is not None else None
-            changes["monthly_char_limit"] = key.monthly_char_limit
+        for field in ("monthly_char_limit", "monthly_asr_seconds_limit", "monthly_llm_tokens_limit"):
+            if field in data:
+                value = data[field]
+                setattr(key, field, int(value) if value is not None else None)
+                changes[field] = getattr(key, field)
         if "notes" in data:
             key.notes = data["notes"]
             changes["notes"] = key.notes
@@ -625,6 +654,7 @@ async def update_key(
         "object": "api_key",
         "key": info,
         "quota": await quota_snapshot(services.db, key),
+        "quotas": {svc: await quota_snapshot(services.db, key, None, svc) for svc in SERVICES},
     }
 
 
@@ -1108,7 +1138,61 @@ async def system_info(
             "max_body_bytes": settings.max_body_bytes,
             "public_base_url": settings.public_base_url,
             "tts_queue_timeout_seconds": settings.tts_queue_timeout_seconds,
+            "default_num_step": settings.default_num_step,
         },
+        "runtime_config": await load_config(services.db),
+    }
+
+
+@router.get("/runtime-config", summary="Active ASR/LLM model settings and presets")
+async def get_runtime_config(
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin),
+) -> dict:
+    services = get_services(request)
+    config = await load_config(services.db)
+    return {
+        "object": "runtime_config",
+        "config": config,
+        "presets": {"llm": LLM_PRESETS, "asr": ASR_PRESETS},
+        "deploy": {
+            "configured": bool(services.settings.deploy_github_token),
+            "repo": services.settings.deploy_github_repo,
+            "workflow": services.settings.deploy_github_workflow,
+        },
+    }
+
+
+@router.put("/runtime-config", summary="Update ASR/LLM model settings and optionally trigger deploy")
+async def update_runtime_config(
+    payload: RuntimeConfigIn,
+    request: Request,
+    admin: dict[str, Any] = Depends(require_admin_write),
+) -> dict:
+    services = get_services(request)
+    actor = str(admin.get("usr") or "admin")
+    current = await load_config(services.db)
+    patch = payload.model_dump(exclude={"deploy"}, exclude_unset=True)
+    config = validate_config(patch, base=current)
+    await save_config(services.db, config, actor)
+    apply_config(services, config)
+
+    deploy_info: dict[str, Any] | None = None
+    if payload.deploy and config["llm_mode"] == "local":
+        deploy_info = await trigger_deploy(services, config, actor)
+    await write_audit(
+        services,
+        request,
+        actor=actor,
+        action="runtime_config.update",
+        target_type="runtime_config",
+        target_id="service_units",
+        detail={"config": config, "deploy_dispatched": bool(deploy_info)},
+    )
+    return {
+        "object": "runtime_config",
+        "config": config,
+        "deploy": deploy_info,
     }
 
 

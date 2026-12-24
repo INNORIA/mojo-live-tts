@@ -205,6 +205,28 @@ def write_atomic(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def probe_audio_bytes_duration(data: bytes, filename: str = "") -> float | None:
+    """Best-effort duration of in-memory audio bytes (for ASR metering)."""
+    if not data:
+        return 0.0
+    try:
+        info = sf.info(io.BytesIO(data))
+        if info.samplerate:
+            return round(float(info.frames) / float(info.samplerate), 3)
+    except Exception:
+        pass
+    import tempfile
+
+    suffix = Path(filename or "").suffix[:16] or ".audio"
+    try:
+        with tempfile.NamedTemporaryFile(suffix=suffix, delete=True) as tmp:
+            tmp.write(data)
+            tmp.flush()
+            return probe_audio_duration(Path(tmp.name))
+    except Exception:
+        return None
+
+
 def probe_audio_duration(path: Path) -> float | None:
     """Best-effort duration of a stored audio file (seconds)."""
     try:

@@ -95,6 +95,7 @@ class Settings:
 
     max_text_chars: int = 5000
     default_format: str = "mp3"
+    default_num_step: int | None = None
     tts_queue_timeout_seconds: float = 300.0
     ffmpeg_bin: str = "ffmpeg"
 
@@ -108,6 +109,20 @@ class Settings:
 
     default_rate_limit_rpm: int = 60
     default_monthly_char_limit: int | None = None
+    default_monthly_asr_seconds_limit: int | None = None
+    default_monthly_llm_tokens_limit: int | None = None
+
+    prewarm_voice_ids: list[str] = field(default_factory=list)
+    asr_base_url: str = ""
+    asr_model: str = "cohere"
+    asr_max_file_bytes: int = 50 * 1024 * 1024
+    llm_base_url: str = ""
+    llm_model: str = "Qwen/Qwen3-14B-AWQ"
+    internal_ai_key: str = ""
+    ai_timeout_seconds: float = 120.0
+    deploy_github_token: str = ""
+    deploy_github_repo: str = "INNORIA/mojo-live-tts"
+    deploy_github_workflow: str = "deploy.yml"
 
     metrics_token: str = ""
     enable_docs: bool = True
@@ -190,12 +205,22 @@ class Settings:
             raise ConfigError("MOJO_MAX_TEXT_CHARS must be between 100 and 50000")
         if self.tts_queue_timeout_seconds <= 0:
             raise ConfigError("MOJO_TTS_QUEUE_TIMEOUT_SECONDS must be positive")
+        if self.default_num_step is not None and not 1 <= self.default_num_step <= 200:
+            raise ConfigError("MOJO_DEFAULT_NUM_STEP must be between 1 and 200 or empty")
         if self.audio_retention_days < 0:
             raise ConfigError("MOJO_AUDIO_RETENTION_DAYS must be >= 0 (0 keeps audio forever)")
         if self.default_rate_limit_rpm < 1:
             raise ConfigError("MOJO_DEFAULT_RATE_LIMIT_RPM must be >= 1")
         if self.default_monthly_char_limit is not None and self.default_monthly_char_limit < 0:
             raise ConfigError("MOJO_DEFAULT_MONTHLY_CHAR_LIMIT must be >= 0 or empty")
+        if self.default_monthly_asr_seconds_limit is not None and self.default_monthly_asr_seconds_limit < 0:
+            raise ConfigError("MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT must be >= 0 or empty")
+        if self.default_monthly_llm_tokens_limit is not None and self.default_monthly_llm_tokens_limit < 0:
+            raise ConfigError("MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT must be >= 0 or empty")
+        if self.asr_max_file_bytes < 1024:
+            raise ConfigError("MOJO_ASR_MAX_FILE_BYTES must be >= 1024")
+        if self.ai_timeout_seconds <= 0:
+            raise ConfigError("MOJO_AI_TIMEOUT_SECONDS must be positive")
         if self.voice_sync_interval_seconds < 30:
             raise ConfigError("MOJO_VOICE_SYNC_INTERVAL_SECONDS must be >= 30")
         if self.session_ttl_hours < 1:
@@ -204,15 +229,19 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         _load_dotenv_if_present()
-        monthly_raw = _env("MOJO_DEFAULT_MONTHLY_CHAR_LIMIT")
-        monthly_limit: int | None = None
-        if monthly_raw is not None:
+        def _optional_int(name: str) -> int | None:
+            raw = _env(name)
+            if raw is None:
+                return None
             try:
-                monthly_limit = int(monthly_raw)
+                return int(raw)
             except ValueError as exc:
-                raise ConfigError(
-                    "MOJO_DEFAULT_MONTHLY_CHAR_LIMIT must be an integer or empty"
-                ) from exc
+                raise ConfigError(f"{name} must be an integer or empty") from exc
+
+        monthly_limit = _optional_int("MOJO_DEFAULT_MONTHLY_CHAR_LIMIT")
+        asr_seconds_limit = _optional_int("MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT")
+        llm_tokens_limit = _optional_int("MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT")
+        default_num_step = _optional_int("MOJO_DEFAULT_NUM_STEP")
         data_dir = Path(_env("MOJO_DATA_DIR", "./data") or "./data")
         settings = cls(
             env=_env("MOJO_ENV", "development") or "development",
@@ -240,6 +269,7 @@ class Settings:
             fake_engine_delay_ms=_env_int("MOJO_FAKE_ENGINE_DELAY_MS", 0),
             max_text_chars=_env_int("MOJO_MAX_TEXT_CHARS", 5000),
             default_format=(_env("MOJO_DEFAULT_FORMAT", "mp3") or "mp3").lower(),
+            default_num_step=default_num_step,
             tts_queue_timeout_seconds=_env_float("MOJO_TTS_QUEUE_TIMEOUT_SECONDS", 300.0),
             ffmpeg_bin=_env("MOJO_FFMPEG_BIN", "ffmpeg") or "ffmpeg",
             voice_data_url=_env("MOJO_VOICE_DATA_URL", DEFAULT_VOICE_DATA_URL)
@@ -251,6 +281,25 @@ class Settings:
             cleanup_interval_seconds=_env_int("MOJO_CLEANUP_INTERVAL_SECONDS", 3600),
             default_rate_limit_rpm=_env_int("MOJO_DEFAULT_RATE_LIMIT_RPM", 60),
             default_monthly_char_limit=monthly_limit,
+            default_monthly_asr_seconds_limit=asr_seconds_limit,
+            default_monthly_llm_tokens_limit=llm_tokens_limit,
+            prewarm_voice_ids=[
+                v.strip()
+                for v in (_env("MOJO_PREWARM_VOICE_IDS", "") or "").split(",")
+                if v.strip()
+            ],
+            asr_base_url=(_env("MOJO_ASR_BASE_URL", "") or "").rstrip("/"),
+            asr_model=_env("MOJO_ASR_MODEL", "cohere") or "cohere",
+            asr_max_file_bytes=_env_int("MOJO_ASR_MAX_FILE_BYTES", 50 * 1024 * 1024),
+            llm_base_url=(_env("MOJO_LLM_BASE_URL", "") or "").rstrip("/"),
+            llm_model=_env("MOJO_LLM_MODEL", "Qwen/Qwen3-14B-AWQ") or "Qwen/Qwen3-14B-AWQ",
+            internal_ai_key=_env("MOJO_INTERNAL_AI_KEY", "") or "",
+            ai_timeout_seconds=_env_float("MOJO_AI_TIMEOUT_SECONDS", 120.0),
+            deploy_github_token=_env("MOJO_DEPLOY_GITHUB_TOKEN", "") or "",
+            deploy_github_repo=_env("MOJO_DEPLOY_GITHUB_REPO", "INNORIA/mojo-live-tts")
+            or "INNORIA/mojo-live-tts",
+            deploy_github_workflow=_env("MOJO_DEPLOY_GITHUB_WORKFLOW", "deploy.yml")
+            or "deploy.yml",
             metrics_token=_env("MOJO_METRICS_TOKEN", "") or "",
             enable_docs=_env_bool("MOJO_ENABLE_DOCS", True),
             log_level=(_env("MOJO_LOG_LEVEL", "INFO") or "INFO").upper(),

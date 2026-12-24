@@ -5,13 +5,20 @@
 
 ## 1. Mục tiêu
 
-Xây dựng **Mojo TTS**: một dịch vụ text-to-speech đa ngôn ngữ dùng engine **OmniVoice**,
-có fork riêng để có thể tùy biến và vẫn đồng bộ được với upstream, kèm:
+Xây dựng **Mojo** — nền tảng hội thoại robot độ trễ thấp trên một GPU, gồm:
 
-- REST API chuẩn hóa (JSON, versioned `/v1`, mã lỗi thống nhất, OpenAPI, idempotency, rate limit, quota).
-- Endpoint tương thích OpenAI `POST /v1/audio/speech`.
-- Web admin đăng nhập bằng user/password, tạo/thu hồi/xoay vòng API key, theo dõi usage,
-  request, lỗi, audit log, trạng thái engine, catalog giọng và hệ thống.
+- **TTS** dùng engine **OmniVoice** (fork riêng để tùy biến và vẫn đồng bộ upstream),
+  có `POST /v1/tts`, `POST /v1/audio/speech` và `POST /v1/tts/stream` (streaming audio
+  theo từng câu, NDJSON hoặc SSE).
+- **ASR** (`CohereLabs/cohere-transcribe-2.0-vllm`, mặc định 2B; tuỳ chọn Nano 450M) qua
+  `POST /v1/audio/transcriptions`.
+- **LLM** (`Qwen/Qwen3-14B-AWQ` mặc định, các preset Qwen nhẹ hơn, HF ID tuỳ chỉnh, hoặc
+  dịch vụ OpenAI-compatible bên ngoài) qua `POST /v1/chat/completions` (JSON/SSE).
+- REST API chuẩn hóa (JSON, versioned `/v1`, mã lỗi thống nhất, OpenAPI, idempotency,
+  rate limit, quota **riêng theo từng đơn vị dịch vụ**).
+- Web admin đăng nhập bằng user/password, tạo/thu hồi/xoay vòng API key, quản lý hạn mức
+  TTS/ASR/LLM, đổi cấu hình model và theo dõi usage, request, lỗi, audit log, trạng thái
+  engine, catalog giọng và hệ thống.
 - Web người dùng: nhập API key được cấp để vào studio tạo giọng nói, nghe/tải kết quả,
   xem hạn mức và lịch sử sử dụng của chính key đó.
 - Catalog giọng nói đồng bộ từ `https://s3.iz.io.vn/voice-data/voices.json` (2.689 giọng),
@@ -19,12 +26,16 @@ có fork riêng để có thể tùy biến và vẫn đồng bộ được vớ
 - Tài liệu đầy đủ cho Agent: `AGENTS.md`, `docs/AGENT_GUIDE.md`, OpenAPI `/openapi.json`,
   `/llms.txt`, `/agent-guide.md`.
 
+Chưa có endpoint orchestration `/v1/agent/converse`; ba dịch vụ được gọi độc lập để Robot
+Agent tự ghép luồng ASR → LLM → TTS theo câu.
+
 ## 2. Kiến trúc
 
 - **Engine fork**: `INNORIA/Mj-OmniVoice` (fork từ `k2-fsa/OmniVoice`), nhánh:
   - `master`: bản sao sạch của upstream, chỉ fast-forward.
   - `mojo/main`: nhánh tích hợp, chứa package tùy biến nhỏ `omnivoice.serving`
-    (load model, prompt cache cho catalog voice, ASR tùy chọn, wrapper generate).
+    (load model, prompt cache cho catalog voice, `synthesize`, `synthesize_stream`,
+    `prewarm_prompt`, `normalize_text` fallback).
   - Service dùng fork qua git submodule `engine/` (pinned commit) và import
     `omnivoice.serving.ServingEngine`. Mọi logic nghiệp vụ (API key, quota, catalog, web)
     nằm ngoài fork để giảm xung đột khi merge upstream.
@@ -32,8 +43,15 @@ có fork riêng để có thể tùy biến và vẫn đồng bộ được vớ
   ffmpeg cho MP3/Opus/AAC (WAV/FLAC/PCM không bắt buộc ffmpeg).
 - **Hàng đợi suy luận**: một worker tuần tự (semaphore = 1) để bảo vệ GPU/MPS; có đo
   `queue_ms`, `processing_ms`, timeout, và trạng thái `loading/ready/error`.
+- **Unified stack (1 GPU)**: compose production quản lý đồng thời `mojo-tts` (OmniVoice,
+  `MOJO_OMNIVOICE_ENABLE_ASR=0`), `mojo-asr` (vLLM Cohere Transcribe 2.0, cổng nội bộ
+  8002, util 0.16) và `mojo-llm` (vLLM Qwen3, cổng nội bộ 8000, util 0.55); dùng chung
+  cache Hugging Face. App gọi ASR/LLM qua HTTP nội bộ với `MOJO_INTERNAL_AI_KEY`.
+  Đổi model local thực hiện bằng GitHub Actions `workflow_dispatch` (app không có Docker
+  socket); LLM ngoài áp dụng tức thì trong tiến trình.
 - **Lưu trữ**: thư mục `data/` gồm SQLite, cache `voices.json`, cache mẫu audio,
-  prompt đã mã hóa, file audio đầu ra. Có thể mount volume khi chạy Docker.
+  prompt đã mã hóa (`prompts/`, prewarm lúc khởi động), file audio đầu ra. Có thể mount
+  volume khi chạy Docker.
 - **Web**: HTML/CSS/JS thuần, không build frontend, cùng origin với API:
   `/` (user studio), `/admin` (admin), `/docs` (Swagger UI).
 
@@ -45,7 +63,9 @@ có fork riêng để có thể tùy biến và vẫn đồng bộ được vớ
   Có giới hạn thử đăng nhập sai theo IP.
 - **API key**: định dạng `mjk_<random>`, chỉ hiển thị nguyên văn một lần khi tạo/rotate;
   DB chỉ lưu SHA-256, prefix và 4 ký tự cuối. Gửi qua `Authorization: Bearer <key>`.
-  Key có thể hết hạn, bị thu hồi, có `rate_limit_rpm`, `monthly_char_limit` (ký tự/tháng, null = không giới hạn).
+  Key có thể hết hạn, bị thu hồi, có `rate_limit_rpm` dùng chung và ba hạn mức tháng độc lập:
+  `monthly_char_limit` (TTS, ký tự), `monthly_asr_seconds_limit` (ASR, giây audio),
+  `monthly_llm_tokens_limit` (LLM, input + output token); `null` = không giới hạn.
 - **User web**: đăng nhập bằng chính API key. Server kiểm tra key còn hiệu lực, đặt cookie
   session ký HMAC tham chiếu tới key (không chứa raw key); mọi request kiểm tra lại key
   trong DB để thu hồi có hiệu lực ngay. Web gọi API nội bộ `/api/user/*` bằng cookie + CSRF;
@@ -59,9 +79,9 @@ Tất cả response lỗi có dạng thống nhất:
 {"error":{"code":"...","message":"...","type":"...","param":null,"request_id":"req_..."}}
 ```
 
-Mọi response có header `X-Request-Id`. Request TTS thành công có thêm các header
-`X-Mojo-Request-Id`, `X-Mojo-Mode`, `X-Mojo-Audio-Duration-Seconds`, `X-Mojo-Processing-Ms`,
-`X-Mojo-Queue-Ms`, `X-Mojo-Quota-*`, `X-RateLimit-*`.
+Mọi response có header `X-Request-Id`. Request thành công có thêm `X-Mojo-Request-Id`,
+`X-Mojo-Processing-Ms`, `X-Mojo-Usage-Value` (giây ASR / token LLM), `X-Mojo-Quota-*`,
+`X-RateLimit-*`; TTS có thêm `X-Mojo-Mode`, `X-Mojo-Audio-Duration-Seconds`, `X-Mojo-Queue-Ms`.
 
 ### 4.1. Endpoint
 
@@ -75,10 +95,13 @@ Mọi response có header `X-Request-Id`. Request TTS thành công có thêm cá
 | GET | `/v1/voices/{voice_id}` | public | Chi tiết giọng |
 | GET | `/v1/voices/{voice_id}/sample` | public | Audio mẫu (proxy + cache) |
 | POST | `/v1/tts` | Bearer | Tổng hợp giọng nói (native), trả audio binary |
+| POST | `/v1/tts/stream` | Bearer | Streaming audio theo từng câu (NDJSON hoặc SSE), trả base64 PCM16 24 kHz mono |
 | POST | `/v1/audio/speech` | Bearer | Tương thích OpenAI, trả audio binary |
-| GET | `/v1/me` | Bearer | Thông tin key + hạn mức kỳ hiện tại |
-| GET | `/v1/usage/summary` | Bearer | Tổng hợp usage của key |
-| GET | `/v1/usage/requests` | Bearer | Lịch sử request của key |
+| POST | `/v1/audio/transcriptions` | Bearer | ASR (multipart, OpenAI-compatible), tính giây audio |
+| POST | `/v1/chat/completions` | Bearer | LLM (JSON hoặc SSE, OpenAI-compatible), tính input + output token |
+| GET | `/v1/me` | Bearer | Thông tin key + `quota` (TTS) và `quotas` (tts/asr/llm) |
+| GET | `/v1/usage/summary` | Bearer | Tổng hợp usage của key (có `by_service`) |
+| GET | `/v1/usage/requests` | Bearer | Lịch sử request của key (lọc `service=tts|asr|llm`) |
 | GET | `/v1/usage/requests/{id}` | Bearer | Chi tiết request |
 | GET | `/v1/usage/requests/{id}/audio` | Bearer | Tải audio đã lưu (nếu còn) |
 
@@ -115,14 +138,48 @@ Native `POST /v1/tts`:
   thành công; vượt → 429 kèm `Retry-After`.
 - Audio thành công được lưu tại `data/audio/...`, phục vụ tải lại cho admin/chủ key đến khi hết
   hạn retention (`MOJO_AUDIO_RETENTION_DAYS`, mặc định 14 ngày; 0 = giữ vô hạn).
+- `options.num_step` mặc định lấy từ `MOJO_DEFAULT_NUM_STEP` / cấu hình runtime trên admin khi
+  request không truyền; nếu để trống thì giữ nguyên mặc định engine (32), đảm bảo tương thích ngược.
+
+#### 4.2.1. Streaming `POST /v1/tts/stream`
+
+- Cùng body với `/v1/tts`; chọn định dạng qua `Accept: application/x-ndjson` (mặc định) hoặc
+  `Accept: text/event-stream`. Không hỗ trợ `Idempotency-Key` cho replay audio streaming
+  (vẫn kiểm tra xung đột/idempotency khi có header).
+- Chia văn bản thành câu, tái dùng một `VoiceClonePrompt` đã mã hoá cho toàn bộ request, phát
+  từng chunk ngay khi sinh xong để giảm TTFA; sau khi xong nối các chunk và lưu file audio như
+  `/v1/tts`. Frame NDJSON (mỗi dòng một JSON) / SSE (`data: <json>\n\n`):
+  - `{"type":"chunk","index":0,"text":"...","audio":"<base64 PCM16 24kHz mono>","sample_rate":24000,"duration_seconds":...}`
+  - `{"type":"done","request_id":"req_...","audio_duration_seconds":...,"chunks":N}` hoặc
+    `{"type":"error","code":"...","message":"..."}`.
+- Usage vẫn tính theo số ký tự văn bản vào (giống `/v1/tts`), quorum/rate limit dùng chung.
+
+#### 4.2.2. ASR `POST /v1/audio/transcriptions`
+
+- Multipart `file` + các form tuỳ chọn `model`, `language`, `response_format`
+  (`json|text|srt|vtt|verbose_json`), `prompt`, `temperature`, `timestamp_granularities`.
+- Proxy tới `mojo-asr` (Cohere Transcribe 2.0 trên vLLM) với `MOJO_INTERNAL_AI_KEY`;
+  giới hạn kích thước `MOJO_ASR_MAX_FILE_BYTES` (50 MiB).
+- Quota riêng `monthly_asr_seconds_limit`, số giây lấy từ probe audio thực tế (fallback
+  kích thước/16 kHz); recorded trong `tts_requests` với `service='asr'`, `usage_value` = giây.
+
+#### 4.2.3. LLM `POST /v1/chat/completions`
+
+- Body OpenAI-compatible (`messages`, `model`, `stream`, `temperature`, ...); proxy tới
+  `mojo-llm` (vLLM Qwen3) hoặc LLM ngoài do admin cấu hình.
+- Khi `stream=true`, force `stream_options.include_usage=True` để đếm chính xác token;
+  nếu upstream không trả usage thì ước lượng từ input/output text.
+- Quota riêng `monthly_llm_tokens_limit`, recorded với `service='llm'`, `usage_value` =
+  `prompt_tokens + completion_tokens`.
 
 ### 4.3. Catalog giọng
 
 - Đồng bộ từ `MOJO_VOICE_DATA_URL` lúc khởi động và định kỳ (`MOJO_VOICE_SYNC_INTERVAL_SECONDS`,
   mặc định 6 giờ), có ETag; lỗi mạng giữ catalog cũ. Lưu raw cache để khởi động lại khi S3 lỗi.
 - Giọng có `cloneable=true` nếu có sample URL và (có sẵn transcript trong dữ liệu **hoặc**
-  ASR được bật và tải thành công). Với giọng thiếu transcript, lần dùng đầu tiên sẽ
-  transcribe bằng Whisper rồi lưu prompt cache; các lần sau nhanh.
+  ASR được bật và tải thành công). Khi Whisper nội bộ tắt (`MOJO_OMNIVOICE_ENABLE_ASR=0`),
+  transcript cho giọng thiếu được lấy qua `mojo-asr` nội bộ lúc cần; ngoài ra startup có thể
+  prewarm `VoiceClonePrompt` cho `MOJO_PREWARM_VOICE_IDS` để xoá độ trễ lần dùng đầu.
 - `GET /v1/voices`: query `q`, `language`, `gender`, `provider`, `accent`, `tag`,
   `cloneable`, `sort=recommended|name|popular`, `limit` (1..100, mặc định 24), `offset`.
 - Sample audio được proxy qua `/v1/voices/{id}/sample`, cache đĩa, kiểm tra sha256 nếu có.
@@ -135,7 +192,11 @@ Native `POST /v1/tts`:
 - `GET /requests`, `GET /requests/{id}`, `GET /requests/{id}/audio`.
 - `GET /voices/status`, `POST /voices/sync`.
 - `GET /audit`.
-- `GET /system`, `POST /engine/reload` (chỉ khi engine lỗi/dừng).
+- `GET /system` (kèm `runtime_config`), `POST /engine/reload` (chỉ khi engine lỗi/dừng).
+- `GET/PUT /runtime-config`: xem/cập nhật cấu hình `service_units` (chế độ LLM local/external,
+  preset/model ASR & LLM, GPU utilization, `default_num_step`); PUT với `deploy=true` sẽ gọi
+  GitHub Actions `workflow_dispatch` để tạo lại `mojo-asr`/`mojo-llm` (chuyển LLM sang external
+  áp dụng tức thì, không cần deploy).
 - `POST /playground/tts`: test TTS bằng session admin (không trừ quota key).
 
 Mọi thao tác ghi đều ghi `audit_logs` (actor, action, target, detail, IP, request id).
@@ -149,8 +210,10 @@ Mọi thao tác ghi đều ghi `audit_logs` (actor, action, target, detail, IP, 
 
 ## 7. Cơ sở dữ liệu (SQLite)
 
-Các bảng: `api_keys`, `tts_requests`, `idempotency_keys`, `voices`, `voice_sync_runs`,
-`audit_logs`. Tất cả thời gian lưu UTC. Index cho truy vấn usage theo key/thời gian/trạng thái.
+Các bảng: `api_keys` (thêm `monthly_asr_seconds_limit`, `monthly_llm_tokens_limit`),
+`tts_requests` (thêm `service` mặc định `tts`, `usage_value`), `idempotency_keys`, `voices`,
+`voice_sync_runs`, `audit_logs`, `runtime_config`. Tất cả thời gian lưu UTC. Index cho truy vấn
+usage theo key/service/thời gian/trạng thái.
 SQLite bật WAL, foreign keys, busy timeout.
 
 ## 8. Quan sát & vận hành
@@ -169,11 +232,13 @@ SQLite bật WAL, foreign keys, busy timeout.
 - `AGENTS.md` + `llms.txt` + `/agent-guide.md` + OpenAPI `/openapi.json`.
 - `docs/UPSTREAM.md`: quy trình đồng bộ upstream cho fork.
 - `docs/DEPLOYMENT.md`: triển khai production, reverse proxy, bảo mật, backup.
-- Test pytest với engine `fake` (không cần GPU): auth, key lifecycle, quota, rate limit,
-  idempotency, TTS native/OpenAI, voice sync/search/sample, admin/user sessions,
-  audit, usage, audio retention. Có smoke test engine thật (tuỳ chọn) trên máy có model.
+- Test pytest với engine `fake` (không cần GPU): auth, key lifecycle, quota riêng TTS/ASR/LLM,
+  rate limit, idempotency, TTS native/OpenAI/streaming, ASR/LLM proxy & metering, runtime config,
+  voice sync/search/sample, admin/user sessions, audit, usage, audio retention. Có smoke test
+  engine thật (tuỳ chọn) trên máy có model.
 
 ## 10. Ngoài phạm vi (phiên bản này)
 
-Thanh toán, nhiều tài khoản admin, đăng ký user tự phục vụ, upload giọng tùy chỉnh qua API,
-streaming chunk audio theo thời gian thực, webhook. Có thể bổ sung sau mà không phá vỡ `/v1`.
+Endpoint orchestration `/v1/agent/converse` (Robot Agent tự ghép ASR → LLM → TTS/stream qua 3
+endpoint độc lập), thanh toán, nhiều tài khoản admin, đăng ký user tự phục vụ, upload giọng
+tuỳ chỉnh qua API, webhook. Có thể bổ sung sau mà không phá vỡ `/v1`.

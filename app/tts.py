@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -13,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
+import numpy as np
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -156,6 +158,13 @@ def _mode_for(voice_id: str | None, instruct: str | None) -> str:
     return "auto"
 
 
+def _with_default_options(options: dict[str, Any], settings: Any) -> dict[str, Any]:
+    step = getattr(settings, "default_num_step", None)
+    if step and "num_step" not in options:
+        return {"num_step": int(step), **options}
+    return options
+
+
 def build_native_job(
     payload: TTSRequestIn,
     *,
@@ -169,7 +178,7 @@ def build_native_job(
     _check_text_length(payload.text, settings)
     voice_id = payload.voice_id or None
     instruct = payload.instruct or None
-    options = payload.options.engine_options()
+    options = _with_default_options(payload.options.engine_options(), settings)
     return TTSJob(
         source=source,
         model=model,
@@ -231,7 +240,7 @@ def build_openai_job(
     else:
         voice_id = voice_raw
 
-    options = payload.options.engine_options()
+    options = _with_default_options(payload.options.engine_options(), settings)
     return TTSJob(
         source="openai",
         model=model,
@@ -355,11 +364,13 @@ class TTSService:
                     id=row_id,
                     api_key_id=key.id if key is not None else None,
                     source=job.source,
+                    service="tts",
                     status="queued",
                     mode=job.mode,
                     model=job.model,
                     text=job.text,
                     text_chars=job.text_chars,
+                    usage_value=float(job.text_chars),
                     language=job.language,
                     voice_id=job.voice_id,
                     instruct=job.instruct,
@@ -575,6 +586,152 @@ class TTSService:
             headers=headers,
         )
 
+    async def _check_rate_limit(self, key: APIKey) -> Any:
+        rpm = int(key.rate_limit_rpm or self.settings.default_rate_limit_rpm)
+        rate_limit = self.limiter.check(f"key:{key.id}", rpm)
+        if not rate_limit.allowed:
+            headers = {
+                "Retry-After": str(rate_limit.retry_after),
+                "X-RateLimit-Limit": str(rate_limit.limit),
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(rate_limit.retry_after),
+            }
+            if key.monthly_char_limit is not None:
+                try:
+                    headers.update(_quota_headers(await quota_snapshot(self.db, key)))
+                except Exception:
+                    pass
+            raise APIError(
+                429,
+                "rate_limit_exceeded",
+                f"Rate limit exceeded ({rpm} requests per minute). "
+                f"Retry after {rate_limit.retry_after} seconds.",
+                type="rate_limit_error",
+                headers=headers,
+            )
+        return rate_limit
+
+    async def _check_char_quota(self, key: APIKey, chars: int) -> None:
+        if key.monthly_char_limit is None:
+            return
+        now = utcnow()
+        period_start, period_end = period_bounds(now)
+        async with self.db.sessionmaker() as session:
+            used_with_current = await quota_used(session, key.id, period_start, period_end, "tts")
+        limit = int(key.monthly_char_limit)
+        if used_with_current > limit:
+            used_before = max(0, int(round(used_with_current)) - chars)
+            retry_after = max(1, int((period_end - now).total_seconds()))
+            headers = {
+                "Retry-After": str(retry_after),
+                "X-Mojo-Quota-Limit": str(limit),
+                "X-Mojo-Quota-Used": str(used_before),
+                "X-Mojo-Quota-Remaining": str(max(0, limit - used_before)),
+                "X-Mojo-Quota-Reset": iso_utc(period_end) or "",
+            }
+            raise APIError(
+                429,
+                "quota_exceeded",
+                f"Monthly character quota exceeded (limit {limit}, used {used_before}, "
+                f"requested {chars}). Quota resets at {iso_utc(period_end)}.",
+                type="rate_limit_error",
+                headers=headers,
+            )
+
+    async def _resolve_voice(
+        self, job: TTSJob, row_id: str
+    ) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+        """Return ``(voice_name, instruct, prompt_cache_key, ref_audio_path, ref_text)``."""
+        instruct = job.instruct
+        voice_name = None
+        prompt_cache_key = None
+        ref_audio_path = None
+        ref_text = None
+        if job.mode == "clone" and job.voice_id:
+            voice = await self.catalog.get_voice(job.voice_id)
+            if voice is None:
+                raise APIError(
+                    404,
+                    "voice_not_found",
+                    f"Voice '{job.voice_id}' was not found in the catalog. "
+                    "List available voices with GET /v1/voices.",
+                    type="not_found_error",
+                    param="voice_id",
+                )
+            voice_name = voice.name
+            await self._set_row(row_id, voice_name=voice_name)
+            instruct = None
+            if not voice.sample_url:
+                raise APIError(
+                    400,
+                    "voice_not_cloneable",
+                    f"Voice '{voice.id}' has no reference sample and cannot be cloned. "
+                    "Use auto mode, voice design, or another catalog voice.",
+                    type="invalid_request_error",
+                    param="voice_id",
+                )
+            if not voice.has_transcript and not self.engine.asr_available:
+                raise APIError(
+                    400,
+                    "voice_not_cloneable",
+                    f"Voice '{voice.id}' has no transcript and ASR is not available on this "
+                    "server. Choose a voice with a transcript, or use auto/design mode.",
+                    type="invalid_request_error",
+                    param="voice_id",
+                )
+            try:
+                sample_path = await self.catalog.sample_path(voice)
+            except SampleUnavailableError as exc:
+                raise APIError(
+                    502,
+                    "sample_unavailable",
+                    f"Could not load the reference sample for voice '{voice.id}': {exc}",
+                    type="api_error",
+                ) from exc
+            prompt_cache_key = prompt_cache_key_for(voice)
+            ref_audio_path = str(sample_path)
+            ref_text = voice.sample_text if voice.has_transcript else None
+        elif job.mode == "design":
+            instruct = (instruct or "").strip() or None
+            if not instruct:
+                raise APIError(
+                    400,
+                    "invalid_request",
+                    "Voice design mode requires an 'instruct' description.",
+                    param="instruct",
+                )
+        return voice_name, instruct, prompt_cache_key, ref_audio_path, ref_text
+
+    @staticmethod
+    def _engine_error(exc: Exception) -> APIError:
+        if isinstance(exc, EngineTimeoutError):
+            return APIError(
+                504,
+                "engine_timeout",
+                f"The TTS engine did not finish in time: {str(exc)[:200]}",
+                type="api_error",
+            )
+        if isinstance(exc, EngineUnavailableError):
+            return APIError(
+                503,
+                "engine_unavailable",
+                f"The TTS engine is not available right now: {str(exc)[:200]}",
+                type="api_error",
+            )
+        if isinstance(exc, ValueError):
+            return APIError(
+                400,
+                "engine_rejected_request",
+                f"The TTS engine rejected the request: {str(exc)[:300]}",
+                type="invalid_request_error",
+            )
+        return APIError(
+            500,
+            "synthesis_failed",
+            f"TTS synthesis failed: {str(exc)[:200]}",
+            type="api_error",
+        )
+
     # ------------------------------------------------------------------
     # Main entry point
     # ------------------------------------------------------------------
@@ -588,28 +745,7 @@ class TTSService:
         t0 = time.perf_counter()
         rate_limit = None
         if enforce_limits and key is not None:
-            rpm = int(key.rate_limit_rpm or self.settings.default_rate_limit_rpm)
-            rate_limit = self.limiter.check(f"key:{key.id}", rpm)
-            if not rate_limit.allowed:
-                headers = {
-                    "Retry-After": str(rate_limit.retry_after),
-                    "X-RateLimit-Limit": str(rate_limit.limit),
-                    "X-RateLimit-Remaining": "0",
-                    "X-RateLimit-Reset": str(rate_limit.retry_after),
-                }
-                if key.monthly_char_limit is not None:
-                    try:
-                        headers.update(_quota_headers(await quota_snapshot(self.db, key)))
-                    except Exception:
-                        pass
-                raise APIError(
-                    429,
-                    "rate_limit_exceeded",
-                    f"Rate limit exceeded ({rpm} requests per minute). "
-                    f"Retry after {rate_limit.retry_after} seconds.",
-                    type="rate_limit_error",
-                    headers=headers,
-                )
+            rate_limit = await self._check_rate_limit(key)
 
         idem_key = job.idempotency_key if key is not None else None
         request_hash = canonical_request_hash(job)
@@ -624,92 +760,14 @@ class TTSService:
         started_at = None
         try:
             # --- Monthly character quota ---------------------------------
-            if enforce_limits and key is not None and key.monthly_char_limit is not None:
-                now = utcnow()
-                period_start, period_end = period_bounds(now)
-                async with self.db.sessionmaker() as session:
-                    used_with_current = await quota_used(session, key.id, period_start, period_end)
-                limit = int(key.monthly_char_limit)
-                if used_with_current > limit:
-                    used_before = max(0, used_with_current - job.text_chars)
-                    retry_after = max(1, int((period_end - now).total_seconds()))
-                    headers = {
-                        "Retry-After": str(retry_after),
-                        "X-Mojo-Quota-Limit": str(limit),
-                        "X-Mojo-Quota-Used": str(used_before),
-                        "X-Mojo-Quota-Remaining": str(max(0, limit - used_before)),
-                        "X-Mojo-Quota-Reset": iso_utc(period_end) or "",
-                    }
-                    raise APIError(
-                        429,
-                        "quota_exceeded",
-                        f"Monthly character quota exceeded (limit {limit}, used {used_before}, "
-                        f"requested {job.text_chars}). Quota resets at {iso_utc(period_end)}.",
-                        type="rate_limit_error",
-                        headers=headers,
-                    )
+            if enforce_limits and key is not None:
+                await self._check_char_quota(key, job.text_chars)
 
             # --- Resolve mode --------------------------------------------
-            instruct = job.instruct
-            prompt_cache_key = None
-            ref_audio_path = None
-            ref_text = None
             prep_started = time.perf_counter()
-
-            if job.mode == "clone" and job.voice_id:
-                voice = await self.catalog.get_voice(job.voice_id)
-                if voice is None:
-                    raise APIError(
-                        404,
-                        "voice_not_found",
-                        f"Voice '{job.voice_id}' was not found in the catalog. "
-                        "List available voices with GET /v1/voices.",
-                        type="not_found_error",
-                        param="voice_id",
-                    )
-                voice_name = voice.name
-                await self._set_row(row_id, voice_name=voice_name)
-                instruct = None
-                if not voice.sample_url:
-                    raise APIError(
-                        400,
-                        "voice_not_cloneable",
-                        f"Voice '{voice.id}' has no reference sample and cannot be cloned. "
-                        "Use auto mode, voice design, or another catalog voice.",
-                        type="invalid_request_error",
-                        param="voice_id",
-                    )
-                if not voice.has_transcript and not self.engine.asr_available:
-                    raise APIError(
-                        400,
-                        "voice_not_cloneable",
-                        f"Voice '{voice.id}' has no transcript and ASR is not available on this "
-                        "server. Choose a voice with a transcript, or use auto/design mode.",
-                        type="invalid_request_error",
-                        param="voice_id",
-                    )
-                try:
-                    sample_path = await self.catalog.sample_path(voice)
-                except SampleUnavailableError as exc:
-                    raise APIError(
-                        502,
-                        "sample_unavailable",
-                        f"Could not load the reference sample for voice '{voice.id}': {exc}",
-                        type="api_error",
-                    ) from exc
-                prompt_cache_key = prompt_cache_key_for(voice)
-                ref_audio_path = str(sample_path)
-                ref_text = voice.sample_text if voice.has_transcript else None
-            elif job.mode == "design":
-                instruct = (instruct or "").strip() or None
-                if not instruct:
-                    raise APIError(
-                        400,
-                        "invalid_request",
-                        "Voice design mode requires an 'instruct' description.",
-                        param="instruct",
-                    )
-
+            voice_name, instruct, prompt_cache_key, ref_audio_path, ref_text = (
+                await self._resolve_voice(job, row_id)
+            )
             prep_ms = round((time.perf_counter() - prep_started) * 1000.0, 2)
             started_at = utcnow()
 
@@ -726,34 +784,10 @@ class TTSService:
                     duration=job.duration,
                     options=job.options or None,
                 )
-            except EngineTimeoutError as exc:
-                raise APIError(
-                    504,
-                    "engine_timeout",
-                    f"The TTS engine did not finish in time: {str(exc)[:200]}",
-                    type="api_error",
-                ) from exc
-            except EngineUnavailableError as exc:
-                raise APIError(
-                    503,
-                    "engine_unavailable",
-                    f"The TTS engine is not available right now: {str(exc)[:200]}",
-                    type="api_error",
-                ) from exc
-            except ValueError as exc:
-                raise APIError(
-                    400,
-                    "engine_rejected_request",
-                    f"The TTS engine rejected the request: {str(exc)[:300]}",
-                    type="invalid_request_error",
-                ) from exc
+            except APIError:
+                raise
             except EngineError as exc:
-                raise APIError(
-                    500,
-                    "synthesis_failed",
-                    f"TTS synthesis failed: {str(exc)[:200]}",
-                    type="api_error",
-                ) from exc
+                raise self._engine_error(exc) from exc
             except Exception as exc:
                 logger.exception("Synthesis failed for request %s", row_id)
                 raise APIError(
@@ -916,3 +950,272 @@ class TTSService:
                 "Unexpected error while processing the TTS request. Retry later.",
                 type="api_error",
             ) from exc
+
+    # ------------------------------------------------------------------
+    # Streaming TTS (per-sentence NDJSON / SSE)
+    # ------------------------------------------------------------------
+    async def prepare_stream(
+        self,
+        job: TTSJob,
+        *,
+        key: APIKey | None,
+        enforce_limits: bool = True,
+    ) -> tuple[Optional[Response], Any]:
+        """Run all preflight checks for ``/v1/tts/stream``.
+
+        Returns ``(replay_response, session)``: exactly one is non-None. Calls
+        that fail preflight raise :class:`APIError` so the router can answer
+        with a normal JSON error before the stream starts.
+        """
+        t0 = time.perf_counter()
+        rate_limit = await self._check_rate_limit(key) if enforce_limits and key else None
+        idem_key = job.idempotency_key if key is not None else None
+        request_hash = canonical_request_hash(job)
+        if enforce_limits and key is not None and idem_key:
+            replay = await self._reserve_idempotency(key.id, idem_key, request_hash)
+            if replay is not None:
+                return await self._replay(replay, job=job, key=key, rate_limit=rate_limit), None
+
+        row_id = await self._create_request(job, key, idem_key)
+        try:
+            if enforce_limits and key is not None:
+                await self._check_char_quota(key, job.text_chars)
+            voice_name, instruct, prompt_cache_key, ref_audio_path, ref_text = (
+                await self._resolve_voice(job, row_id)
+            )
+        except Exception:
+            await self._mark_failed(
+                row_id,
+                job,
+                key=key,
+                idem_key=idem_key,
+                code="internal_error",
+                message="preflight failed",
+                http_status=500,
+                t0=t0,
+            )
+            raise
+        quota = await quota_snapshot(self.db, key) if key is not None else None
+        return None, {
+            "job": job,
+            "key": key,
+            "row_id": row_id,
+            "idem_key": idem_key,
+            "t0": t0,
+            "rate_limit": rate_limit,
+            "quota": quota,
+            "voice_name": voice_name,
+            "instruct": instruct,
+            "prompt_cache_key": prompt_cache_key,
+            "ref_audio_path": ref_audio_path,
+            "ref_text": ref_text,
+        }
+
+    async def stream_frames(self, session: dict[str, Any], *, sse: bool = False):
+        """Yield NDJSON lines or SSE events for a prepared streaming request."""
+        ctx = session
+        job: TTSJob = ctx["job"]
+        key: APIKey | None = ctx["key"]
+        row_id: str = ctx["row_id"]
+        idem_key: str | None = ctx["idem_key"]
+        t0: float = ctx["t0"]
+        started_at = utcnow()
+
+        def _frame(obj: dict[str, Any]) -> str:
+            blob = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+            if sse:
+                return f"event: {obj['type']}\ndata: {blob}\n\n"
+            return blob + "\n"
+
+        try:
+            await self._set_row(row_id, status="processing", started_at=started_at)
+            waveforms: list[np.ndarray] = []
+            part_samples = 0
+            queue_ms = 0.0
+            processing_ms = 0.0
+            first_chunk_ms: float | None = None
+            mode = job.mode
+            sample_rate = 24000
+            prompt_cache_hit = False
+            prompt_cache_used = False
+            chunk_count = 0
+
+            try:
+                async for chunk, q_ms, p_ms in self.engine.synthesize_stream(
+                    text=job.text,
+                    language=job.language,
+                    instruct=ctx["instruct"],
+                    prompt_cache_key=ctx["prompt_cache_key"],
+                    ref_audio_path=ctx["ref_audio_path"],
+                    ref_text=ctx["ref_text"],
+                    speed=job.speed,
+                    duration=job.duration,
+                    options=job.options or None,
+                ):
+                    if first_chunk_ms is None:
+                        first_chunk_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                    queue_ms = float(q_ms)
+                    processing_ms = float(p_ms)
+                    mode = getattr(chunk, "mode", None) or mode
+                    sample_rate = int(getattr(chunk, "sample_rate", 24000) or 24000)
+                    prompt_cache_hit = bool(getattr(chunk, "prompt_cache_hit", False))
+                    prompt_cache_used = bool(getattr(chunk, "prompt_cache_used", False))
+                    wav = np.asarray(chunk.waveform, dtype=np.float32).reshape(-1)
+                    waveforms.append(wav)
+                    part_samples += len(wav)
+                    text = getattr(chunk, "text", "") or ""
+                    pcm16 = np.clip(wav * 32767.0, -32768, 32767).astype("<i2").tobytes()
+                    yield _frame(
+                        {
+                            "type": "chunk",
+                            "index": int(getattr(chunk, "index", chunk_count)),
+                            "text": text,
+                            "audio": base64.b64encode(pcm16).decode("ascii"),
+                            "sample_rate": sample_rate,
+                            "duration_seconds": round(len(wav) / float(sample_rate), 4),
+                        }
+                    )
+                    chunk_count += 1
+            except APIError:
+                raise
+            except EngineError as exc:
+                raise self._engine_error(exc) from exc
+            except Exception as exc:
+                logger.exception("Streaming synthesis failed for request %s", row_id)
+                raise APIError(
+                    500,
+                    "synthesis_failed",
+                    "TTS synthesis failed. Retry later or contact the administrator with the "
+                    "request id.",
+                    type="api_error",
+                ) from exc
+
+            if not waveforms or part_samples <= 0:
+                raise APIError(500, "synthesis_failed", "Engine produced no audio.", type="api_error")
+
+            combined = np.concatenate(waveforms)
+            try:
+                encoded = await asyncio.to_thread(
+                    encode_audio,
+                    combined,
+                    sample_rate,
+                    job.response_format,
+                    self.settings.ffmpeg_bin,
+                )
+            except Exception as exc:
+                raise APIError(
+                    500,
+                    "audio_encoding_failed",
+                    f"Could not encode audio as '{job.response_format}': {str(exc)[:200]}",
+                    type="api_error",
+                ) from exc
+            duration_seconds = audio_duration_seconds(combined, sample_rate)
+            finished_at = utcnow()
+            rel_path = f"{finished_at:%Y}/{finished_at:%m}/{row_id}.{encoded.extension}"
+            await asyncio.to_thread(write_atomic, self.settings.audio_dir / rel_path, encoded.data)
+            total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+            async with self.db.sessionmaker() as session:
+                row = await session.get(TTSRequest, row_id)
+                if row is not None and row.status != "failed":
+                    row.status = "succeeded"
+                    row.mode = mode
+                    row.voice_name = ctx["voice_name"]
+                    row.started_at = started_at
+                    row.finished_at = finished_at
+                    row.http_status = 200
+                    row.error_code = None
+                    row.error_message = None
+                    row.sample_rate = sample_rate
+                    row.audio_duration_seconds = duration_seconds
+                    row.queue_ms = queue_ms
+                    row.processing_ms = processing_ms
+                    row.prep_ms = first_chunk_ms
+                    row.total_ms = total_ms
+                    row.prompt_cache_hit = prompt_cache_hit
+                    row.prompt_cache_used = prompt_cache_used
+                    row.audio_path = rel_path
+                    row.audio_bytes = len(encoded.data)
+                    row.audio_sha256 = hashlib.sha256(encoded.data).hexdigest()
+                    row.content_type = encoded.content_type
+                    await self._complete_idempotency(session, key.id if key else None, idem_key)
+                    await session.commit()
+
+            try:
+                self.metrics.inc(
+                    "mojo_tts_requests_total",
+                    status="succeeded",
+                    mode=mode,
+                    format=job.response_format,
+                )
+                self.metrics.inc("mojo_tts_characters_total", job.text_chars)
+                self.metrics.inc("mojo_tts_audio_seconds_total", duration_seconds)
+            except Exception:
+                pass
+
+            quota = await quota_snapshot(self.db, key) if key is not None else None
+            yield _frame(
+                {
+                    "type": "done",
+                    "request_id": row_id,
+                    "mode": mode,
+                    "chunks": chunk_count,
+                    "text_chars": job.text_chars,
+                    "duration_seconds": round(duration_seconds, 3),
+                    "ttfa_ms": first_chunk_ms,
+                    "queue_ms": queue_ms,
+                    "processing_ms": processing_ms,
+                    "total_ms": total_ms,
+                    "audio_url": f"/v1/usage/requests/{row_id}/audio",
+                    "quota": quota,
+                }
+            )
+        except asyncio.CancelledError:
+            await self._mark_failed(
+                row_id,
+                job,
+                key=key,
+                idem_key=idem_key,
+                code="cancelled",
+                message="Stream was cancelled before completion.",
+                http_status=499,
+                t0=t0,
+                started_at=started_at,
+            )
+            raise
+        except APIError as exc:
+            await self._mark_failed(
+                row_id,
+                job,
+                key=key,
+                idem_key=idem_key,
+                code=exc.code,
+                message=exc.message,
+                http_status=exc.status_code,
+                t0=t0,
+                started_at=started_at,
+            )
+            yield _frame(
+                {"type": "error", "code": exc.code, "message": exc.message, "request_id": row_id}
+            )
+        except Exception as exc:
+            logger.exception("Unexpected error streaming TTS request %s", row_id)
+            await self._mark_failed(
+                row_id,
+                job,
+                key=key,
+                idem_key=idem_key,
+                code="internal_error",
+                message=f"{type(exc).__name__}: {exc}",
+                http_status=500,
+                t0=t0,
+                started_at=started_at,
+            )
+            yield _frame(
+                {
+                    "type": "error",
+                    "code": "internal_error",
+                    "message": "Unexpected error while streaming the TTS request.",
+                    "request_id": row_id,
+                }
+            )

@@ -1,15 +1,36 @@
-# Mojo TTS — production compose for server ubuntu@52.87.171.6
+# Mojo AI — unified production compose for server ubuntu@52.87.171.6
 # Triển khai bởi GitHub Actions (.github/workflows/deploy.yml).
 #
 # Thư mục trên server: /opt/mojo-live-tts
-#   .env             (tạo thủ công, không nằm trong repo)
+#   .env               (tạo thủ công, không nằm trong repo)
 #   docker-compose.yml (copy từ file này mỗi lần deploy)
 #
-# Image: ghcr.io/innoria/mojo-live-tts:<tag> (CUDA 12.8 + OmniVoice).
-# Dữ liệu: named volume mojo-live-tts-data → /data (SQLite, audio, prompt cache,
-# Hugging Face cache).
+# Ba dịch vụ dùng chung một GPU (RTX PRO 4500 Blackwell 32 GB):
+#   mojo-tts  : OmniVoice (image ghcr.io/innoria/mojo-live-tts, ~5 GB VRAM)
+#   mojo-asr  : Cohere Transcribe 2.0 trên vLLM (~5 GB VRAM, util mặc định 0.16)
+#   mojo-llm  : Qwen3-14B-AWQ trên vLLM (~17 GB VRAM, util mặc định 0.55)
+# Tổng ~27–28 GB, chừa ~4–5 GB cho biến động.
+#
+# Cache Hugging Face dùng chung /opt/mojo-gpu_hf_cache (đã có sẵn trên server)
+# để đổi model không phải tải lại từ đầu.
 
 name: mojo-live-tts
+
+x-gpu: &gpu
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+
+x-logging: &logging
+  logging:
+    driver: json-file
+    options:
+      max-size: "20m"
+      max-file: "5"
 
 services:
   mojo-tts:
@@ -20,27 +41,29 @@ services:
       - .env
     environment:
       MOJO_DATA_DIR: /data
-      HF_HOME: /data/huggingface
+      HF_HOME: /hf-cache
       HOST: 0.0.0.0
       PORT: "8000"
       FORWARDED_ALLOW_IPS: "*"
       PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+      # Whisper trong engine không dùng; ASR là dịch vụ Cohere riêng.
+      MOJO_OMNIVOICE_ENABLE_ASR: "0"
+      MOJO_ASR_BASE_URL: http://mojo-asr:8002/v1
+      MOJO_ASR_MODEL: cohere
+      MOJO_LLM_BASE_URL: http://mojo-llm:8000/v1
+      MOJO_LLM_MODEL: ${MOJO_LLM_MODEL:-Qwen/Qwen3-14B-AWQ}
+      MOJO_INTERNAL_AI_KEY: ${INTERNAL_AI_KEY:-}
     ports:
       - "127.0.0.1:8000:8000"
     volumes:
       - mojo-data:/data
+      - ${MOJO_HF_CACHE:-/opt/mojo-gpu_hf_cache}:/hf-cache
     networks:
       default: {}
       mojo-gpu:
         aliases:
           - mojo-tts
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+    <<: [*gpu, *logging]
     stop_grace_period: 30s
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/readyz || exit 1"]
@@ -48,11 +71,98 @@ services:
       timeout: 10s
       retries: 5
       start_period: 180s
-    logging:
-      driver: json-file
-      options:
-        max-size: "20m"
-        max-file: "5"
+
+  mojo-asr:
+    image: ${MOJO_ASR_IMAGE:-vllm/vllm-openai:cohere-asr-v2}
+    container_name: mojo-asr
+    restart: unless-stopped
+    ipc: host
+    environment:
+      HF_HOME: /hf-cache
+      HF_TOKEN: ${HF_TOKEN:-}
+      VLLM_USE_V2_MODEL_RUNNER: "1"
+      VLLM_MAX_AUDIO_PREPROCESS_WORKERS: "3"
+      VLLM_MAX_AUDIO_DECODE_DURATION_S: "4000"
+      VLLM_MAX_AUDIO_CLIP_FILESIZE_MB: "700"
+      VLLM_MAX_AUDIO_DECODE_BYTES: "536870912"
+    volumes:
+      - ${MOJO_HF_CACHE:-/opt/mojo-gpu_hf_cache}:/hf-cache
+    command:
+      - --model
+      - ${MOJO_ASR_MODEL:-CohereLabs/cohere-transcribe-2.0-vllm}
+      - --served-model-name
+      - cohere
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8002"
+      - --trust-remote-code
+      - --max-num-seqs
+      - "1024"
+      - --max-num-batched-tokens
+      - "16384"
+      - --gpu-memory-utilization
+      - ${MOJO_ASR_GPU_UTIL:-0.16}
+      - --api-key
+      - ${INTERNAL_AI_KEY:-}
+    networks:
+      default:
+        aliases:
+          - mojo-asr
+      mojo-gpu:
+        aliases:
+          - mojo-asr
+    <<: [*gpu, *logging]
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)\""]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 240s
+
+  mojo-llm:
+    image: ${MOJO_LLM_IMAGE:-vllm/vllm-openai:latest}
+    container_name: mojo-llm
+    restart: unless-stopped
+    ipc: host
+    environment:
+      HF_HOME: /hf-cache
+      HF_TOKEN: ${HF_TOKEN:-}
+    volumes:
+      - ${MOJO_HF_CACHE:-/opt/mojo-gpu_hf_cache}:/hf-cache
+    command:
+      - --model
+      - ${MOJO_LLM_MODEL:-Qwen/Qwen3-14B-AWQ}
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8000"
+      - --max-model-len
+      - "8192"
+      - --gpu-memory-utilization
+      - ${MOJO_LLM_GPU_UTIL:-0.55}
+      - --kv-cache-dtype
+      - fp8
+      - --default-chat-template-kwargs
+      - '{"enable_thinking": false}'
+      - --api-key
+      - ${INTERNAL_AI_KEY:-}
+    networks:
+      default:
+        aliases:
+          - mojo-llm
+      mojo-gpu:
+        aliases:
+          - mojo-llm
+    <<: [*gpu, *logging]
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 240s
 
 volumes:
   mojo-data:

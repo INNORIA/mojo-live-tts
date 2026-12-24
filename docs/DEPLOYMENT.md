@@ -32,11 +32,21 @@ MOJO_COOKIE_SECURE=1
 MOJO_TRUST_PROXY=1
 MOJO_PUBLIC_BASE_URL=https://tts.example.com
 
-# Engine
+# Engine (ASR Whisper nội bộ tắt để nhường VRAM cho mojo-asr/mojo-llm)
 MOJO_ENGINE=omnivoice
 MOJO_OMNIVOICE_DEVICE=cuda          # hoặc mps / cpu / để trống = auto
-MOJO_OMNIVOICE_ENABLE_ASR=1         # 1 = clone được cả giọng thiếu transcript (tốn thêm RAM/VRAM)
+MOJO_OMNIVOICE_ENABLE_ASR=0
+MOJO_DEFAULT_NUM_STEP=
+MOJO_PREWARM_VOICE_IDS=
 MOJO_TTS_QUEUE_TIMEOUT_SECONDS=300
+
+# ASR / LLM (chạy cùng stack)
+MOJO_ASR_BASE_URL=http://mojo-asr:8002/v1
+MOJO_ASR_MODEL=cohere
+MOJO_LLM_BASE_URL=http://mojo-llm:8000/v1
+MOJO_LLM_MODEL=Qwen/Qwen3-14B-AWQ
+MOJO_INTERNAL_AI_KEY=<khớp INTERNAL_AI_KEY của compose>
+MOJO_DEPLOY_GITHUB_TOKEN=<PAT có quyền Actions: write để đổi model local từ admin>
 
 # Catalog & lưu trữ
 MOJO_VOICE_DATA_URL=https://s3.iz.io.vn/voice-data/voices.json
@@ -128,13 +138,17 @@ INSTALL_ENGINE=1 docker compose up -d
 Repo đã có sẵn pipeline:
 
 - `.github/workflows/ci.yml` — chạy test (engine `fake`, không cần GPU) cho mọi push `main`/PR.
-- `.github/workflows/deploy.yml` — push `main` (hoặc chạy tay `workflow_dispatch`):
-  1. Build image `INSTALL_ENGINE=1` (torch CUDA cu128 + fork `engine/`), cache BuildKit.
-  2. Push `ghcr.io/innoria/mojo-live-tts:latest` và `:sha-<12 ký tự>` bằng `GITHUB_TOKEN`
-     (workflow có `packages: write`).
-  3. SSH vào server, copy `deploy/docker-compose.prod.yml` →
-     `/opt/mojo-live-tts/docker-compose.yml`, ghi `.image_tag`, `docker compose pull && up -d`,
-     chờ `http://127.0.0.1:8000/readyz` trả 200 (tối đa 10 phút), rồi xoá image cũ để tiết kiệm ổ đĩa.
+- `.github/workflows/deploy.yml` có hai nhánh:
+  1. **Push `main` / chạy tay không có `deploy_units`**: build image `INSTALL_ENGINE=1`
+     (torch CUDA cu128 + fork `engine/`), push `ghcr.io/innoria/mojo-live-tts:latest` và
+     `:sha-<12 ký tự>`, SSH vào server, copy `deploy/docker-compose.prod.yml` →
+     `/opt/mojo-live-tts/docker-compose.yml`, `docker compose pull && up -d`, chờ
+     `http://127.0.0.1:8000/readyz` trả 200 (tối đa 10 phút), rồi xoá image cũ.
+  2. **`workflow_dispatch` với `deploy_units=true`** (được gọi tự động từ nút “Áp dụng &
+     triển khai” trên web admin): cập nhật `MOJO_LLM_MODEL`, `MOJO_ASR_MODEL`,
+     `MOJO_LLM_GPU_UTIL`, `MOJO_ASR_GPU_UTIL` trong `/opt/mojo-live-tts/.env`, tạo lại **riêng**
+     `mojo-asr` và `mojo-llm` (`up -d --no-deps --force-recreate`), chờ `/health` của cả hai.
+     Không build lại image TTS, không gián đoạn `mojo-tts`.
 
 Chuẩn bị server (một lần):
 
@@ -144,9 +158,12 @@ sudo mkdir -p /opt/mojo-live-tts && sudo chown "$USER":"$USER" /opt/mojo-live-tt
 # Tạo /opt/mojo-live-tts/.env (quyền 600) theo mẫu mục 2, ví dụ:
 #   MOJO_ENV=production MOJO_DATA_DIR=/data MOJO_ENGINE=omnivoice
 #   MOJO_OMNIVOICE_MODEL=k2-fsa/OmniVoice MOJO_OMNIVOICE_DEVICE=cuda MOJO_OMNIVOICE_DTYPE=auto
-#   MOJO_OMNIVOICE_ENABLE_ASR=1 MOJO_OMNIVOICE_ASR_DEVICE=cpu
+#   MOJO_OMNIVOICE_ENABLE_ASR=0
+#   MOJO_ASR_BASE_URL=http://mojo-asr:8002/v1 MOJO_LLM_BASE_URL=http://mojo-llm:8000/v1
+#   INTERNAL_AI_KEY=<token nội bộ> MOJO_INTERNAL_AI_KEY=<cùng token>
 #   MOJO_COOKIE_SECURE=0 MOJO_TRUST_PROXY=0 (khi chỉ nghe 127.0.0.1 + tunnel HTTPS)
-# Server cần Docker + compose plugin + NVIDIA Container Toolkit + GPU.
+# Server cần Docker + compose plugin + NVIDIA Container Toolkit + GPU và
+# /opt/mojo-gpu_hf_cache (cache HF dùng chung giữa TTS/ASR/LLM).
 ```
 
 GitHub secrets (`Settings → Secrets and variables → Actions`):
@@ -157,17 +174,29 @@ GitHub secrets (`Settings → Secrets and variables → Actions`):
 | `DEPLOY_HOST` | IP/hostname server (ví dụ `52.87.171.6`) |
 | `DEPLOY_USER` | User SSH (ví dụ `ubuntu`) |
 
+Thêm `MOJO_DEPLOY_GITHUB_TOKEN` vào `/opt/mojo-live-tts/.env` (PAT classic/fine-grained có
+quyền `Actions: write` trên `INNORIA/mojo-live-tts`) để web admin gọi `workflow_dispatch`.
+
 Lưu ý vận hành:
-- Compose production bind `127.0.0.1:8000:8000`, volume `mojo-live-tts-data:/data`, join
-  network ngoài `mojo-gpu_default` (alias `mojo-tts`) để tunnel/reverse proxy nội bộ gọi tới.
+- Compose production gồm **3 dịch vụ dùng chung 1 GPU**: `mojo-tts` (bind `127.0.0.1:8000`,
+  name `mojo-live-tts`), `mojo-asr` (port nội bộ 8002, image
+  `vllm/vllm-openai:cohere-asr-v2`, `--gpu-memory-utilization` mặc định `0.16`), `mojo-llm`
+  (port nội bộ 8000, `--gpu-memory-utilization` mặc định `0.55`). Cả ba join network ngoài
+  `mojo-gpu_default` với alias tương ứng; dùng chung cache HF `/opt/mojo-gpu_hf_cache`.
   Nếu network chưa tồn tại: `docker network create mojo-gpu_default`.
+- Stack `/opt/mojo-gpu` chỉ giữ `gateway`, `cloudflared`, `searxng`; gateway trỏ
+  `STT_BASE_URL=http://mojo-asr:8002/v1`, `LLM_BASE_URL=http://mojo-llm:8000/v1`,
+  `TTS_BASE_URL=http://mojo-tts:8000/v1` với `TTS_MODEL=mojo-tts-1`, đồng thời ngừng các
+  container `asr`/`llm`/`tts` cũ để tránh tranh VRAM.
 - GHCR package phải public để server pull không cần login; nếu để private, thêm bước
   `docker login ghcr.io` bằng PAT trên server hoặc trong workflow.
-- `MOJO_OMNIVOICE_ENABLE_ASR=1` nạp thêm `openai/whisper-large-v3-turbo` (đặt
-  `MOJO_OMNIVOICE_ASR_DEVICE=cpu` để không chiếm VRAM). Nếu GPU thiếu VRAM (vd. chạy chung
-  vLLM), giảm `VLLM_GPU_MEM_UTIL` của stack khác hoặc đặt `MOJO_OMNIVOICE_ENABLE_ASR=0`.
-- Lần deploy đầu tải model ~3.3 GB vào volume `hf_cache` của container (hoặc cache HF); các
-  lần sau khởi động lại nhanh hơn nhiều.
+- `MOJO_OMNIVOICE_ENABLE_ASR=0` bắt buộc trong production để không nạp Whisper vào VRAM;
+  transcript cho giọng thiếu được hỏi qua `mojo-asr` (Cohere).
+- Cân bằng VRAM (RTX PRO 4500 Blackwell 32,6 GB): mặc định ~27–28 GB đã dùng, ~4–5 GB trống.
+  Nếu cần thêm đầu, chọn `CohereLabs/cohere-transcribe-2.0-nano-vllm`, `Qwen/Qwen3-8B-AWQ`,
+  hoặc giảm `MOJO_LLM_GPU_UTIL`/`MOJO_ASR_GPU_UTIL` trên web admin rồi “Áp dụng & triển khai”.
+- FlashInfer không dùng được trên SM 12.0 / CUDA 12.8 (`FlashInfer requires GPUs with sm75 or
+  higher`); không bật trong image vLLM.
 - Deploy chạy nền `docker compose`; nếu bước chờ `/readyz` timeout, xem
   `docker compose -f /opt/mojo-live-tts/docker-compose.yml logs --tail 120`.
 
@@ -198,7 +227,7 @@ server {
     ssl_certificate     /etc/letsencrypt/live/tts.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/tts.example.com/privkey.pem;
 
-    client_max_body_size 1m;          # phải ≥ MOJO_MAX_BODY_BYTES (mặc định 128 KiB)
+    client_max_body_size 55m;         # ≥ MOJO_ASR_MAX_FILE_BYTES (50 MiB) cho /v1/audio/transcriptions
 
     location / {
         proxy_pass http://127.0.0.1:8000;
@@ -238,15 +267,18 @@ Lưu ý:
   manager; không commit. `.gitignore` đã loại `.env`, `data/`, log.
 - **HTTPS bắt buộc**: `MOJO_COOKIE_SECURE=1`; HSTS thêm ở reverse proxy.
 - **API key**: chỉ hiện một lần khi tạo/rotate; cấp key theo mục đích (mỗi khách/tích hợp một
-  key), đặt `expires_at`/`monthly_char_limit`/`rate_limit_rpm`; thu hồi ngay khi lộ hoặc hết
-  dùng. Kiểm tra key nào đang dùng ở `/admin` → Keys/Usage.
+  key), đặt `expires_at`/`rate_limit_rpm` và ba hạn mức tháng riêng
+  `monthly_char_limit` (TTS), `monthly_asr_seconds_limit` (ASR), `monthly_llm_tokens_limit`
+  (LLM); thu hồi ngay khi lộ hoặc hết dùng. Kiểm tra key nào đang dùng ở `/admin` → Keys/Usage.
 - **Admin**: mật khẩu mạnh, không dùng chung; xem `/admin` → Audit để rà thao tác đăng nhập
   thất bại/thu hồi key. Có throttle thử đăng nhập theo IP.
 - **Docs/Metrics**: `/openapi.json` + `/docs` công khai khi `MOJO_ENABLE_DOCS=1` (bật mặc định
   cho Agent); nếu không muốn lộ API surface, đặt `MOJO_ENABLE_DOCS=0`. `/metrics` chỉ trả dữ
   liệu khi đặt `MOJO_METRICS_TOKEN` và gọi kèm `Authorization: Bearer <token>`.
 - **Giới hạn**: `MOJO_MAX_TEXT_CHARS`, `MOJO_DEFAULT_RATE_LIMIT_RPM`,
-  `MOJO_DEFAULT_MONTHLY_CHAR_LIMIT` (để trống = theo key), `MOJO_MAX_BODY_BYTES`.
+  `MOJO_DEFAULT_MONTHLY_CHAR_LIMIT`, `MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT`,
+  `MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT` (để trống = không giới hạn), `MOJO_MAX_BODY_BYTES`,
+  `MOJO_ASR_MAX_FILE_BYTES`.
 - **Dữ liệu audio**: `MOJO_AUDIO_RETENTION_DAYS` (mặc định 14; 0 = giữ mãi). Cleanup chạy nền
   mỗi `MOJO_CLEANUP_INTERVAL_SECONDS` (mặc định 3600), xoá file cũ và set `audio_path=NULL`
   nhưng giữ metadata request.
@@ -258,10 +290,11 @@ Lưu ý:
 - `GET /metrics` (Bearer token) — Prometheus text: `mojo_*` gauges cho engine/catalog/requests/
   keys/uptime + counter/histogram request TTS.
 - `MOJO_LOG_JSON=1` xuất log JSON (uvicorn + app logger `mojo.*`), tiện gửi Loki/ELK.
-- `/admin` → Overview: request, ký tự, thời lượng audio, tỉ lệ thành công, latency trung bình/
-  p95, chuỗi theo ngày, top voice/key, lỗi gần đây, trạng thái engine/catalog, sync runs.
+- `/admin` → Overview: request, ký tự, giây ASR, token LLM, thời lượng audio, tỉ lệ thành công,
+  latency trung bình/p95, chuỗi theo ngày, top voice/key, phân bổ theo dịch vụ, lỗi gần đây,
+  trạng thái engine/catalog, sync runs.
 - `/api/admin/audit` hoặc `/admin` → Audit: đăng nhập admin (kể cả thất bại), tạo/sửa/thu hồi/
-  rotate key, sync catalog, reload engine, playground.
+  rotate key, sync catalog, reload engine, cập nhật `runtime_config`, playground.
 
 ## 8. Backup & khôi phục
 
@@ -313,11 +346,12 @@ curl -s http://127.0.0.1:8000/readyz
 | Server không khởi động, log `MOJO_ADMIN_PASSWORD ...` / `MOJO_SECRET_KEY ...` | Thiếu secret production | Đặt biến trong `.env`/systemd; đủ độ dài |
 | `/readyz` 503, `checks.engine` = `error`/`loading` | Model đang tải, thiếu VRAM/OOM, lỗi CUDA/torch | Xem log `mojo.engine`; giảm tải/đặt `MOJO_OMNIVOICE_DEVICE=cpu` để thử; kiểm tra `pip show torch`; bật lại ASR nếu thiếu RAM; admin `POST /api/admin/engine/reload` sau khi sửa |
 | `engine_rejected_request` khi design | `instruct` không theo từ khóa chuẩn | Dùng `"female, young adult, moderate pitch, british accent"`… |
-| `voice_not_cloneable` | Thiếu transcript + ASR tắt | Bật `MOJO_OMNIVOICE_ENABLE_ASR=1` hoặc chọn giọng `has_transcript=true` |
+| `voice_not_cloneable` | Thiếu transcript + không gọi được ASR nội bộ | Chọn giọng `has_transcript=true` hoặc kiểm tra `mojo-asr` `/health` |
 | `audio_encoding_failed` cho mp3/opus/aac | Thiếu `ffmpeg` | `apt install ffmpeg` / `apk add ffmpeg`; wav/flac/pcm không cần ffmpeg |
 | `/readyz` 503, `checks.catalog` lỗi | Chưa sync được `voices.json`, chưa có cache | Kiểm tra mạng tới `MOJO_VOICE_DATA_URL`; cache cũ vẫn dùng nếu có; admin Sync lại; lần đầu cần mạng để có catalog |
 | `sample_unavailable` | Không tải được sample từ S3 | Kiểm tra mạng/DNS; thử lại; chọn giọng khác |
-| 429 hàng loạt | Vượt rate limit/quota key | Tăng `rate_limit_rpm`/`monthly_char_limit` cho key hoặc tạo thêm key |
+| 503 `asr_unavailable` / `llm_unavailable` | `mojo-asr` / `mojo-llm` chưa sẵn sàng hoặc sai `INTERNAL_AI_KEY` | `docker compose ps` + `logs mojo-asr mojo-llm`; kiểm tra `/health` và key nội bộ |
+| 429 hàng loạt | Vượt rate limit hoặc quota riêng của TTS/ASR/LLM | Xem header `X-Mojo-Quota-*`; tăng hạn mức dịch vụ tương ứng trên key hoặc tạo thêm key |
 | `504 engine_timeout` | Text dài, `num_step` cao, hàng đợi lâu | Tăng `MOJO_TTS_QUEUE_TIMEOUT_SECONDS`, giảm text/`num_step`, tăng `proxy_read_timeout` |
 | Ổ đĩa đầy | Audio không được dọn hoặc retention = 0 | Đặt `MOJO_AUDIO_RETENTION_DAYS` > 0; kiểm tra cleanup trong log; dọn tay `audio/` cũ |
 | Login admin lỗi `too_many_attempts` | Thử sai nhiều lần cùng IP | Chờ hết cửa sổ throttle hoặc khởi động lại (reset bộ nhớ limiter) |

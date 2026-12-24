@@ -51,6 +51,8 @@ class APIKey(Base):
     last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     rate_limit_rpm: Mapped[int] = mapped_column(Integer, default=60, nullable=False)
     monthly_char_limit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    monthly_asr_seconds_limit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    monthly_llm_tokens_limit: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     session_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
 
@@ -75,11 +77,13 @@ class TTSRequest(Base):
         String(40), ForeignKey("api_keys.id", ondelete="SET NULL"), nullable=True, index=True
     )
     source: Mapped[str] = mapped_column(String(24), default="api", nullable=False, index=True)
+    service: Mapped[str] = mapped_column(String(16), default="tts", nullable=False, index=True)
     status: Mapped[str] = mapped_column(String(16), default="queued", nullable=False, index=True)
     mode: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
     model: Mapped[str] = mapped_column(String(64), default="mojo-tts-1", nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     text_chars: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    usage_value: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     language: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     voice_id: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     voice_name: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
@@ -120,7 +124,21 @@ class TTSRequest(Base):
         Index("ix_tts_key_created", "api_key_id", "created_at"),
         Index("ix_tts_status_created", "status", "created_at"),
         Index("ix_tts_voice_created", "voice_id", "created_at"),
+        Index("ix_tts_service_created", "service", "created_at"),
     )
+
+
+class RuntimeConfig(Base):
+    """Admin-managed runtime settings (active ASR/LLM model, deploy state)."""
+
+    __tablename__ = "runtime_config"
+
+    key: Mapped[str] = mapped_column(String(80), primary_key=True)
+    value_json: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, onupdate=utcnow, nullable=False
+    )
+    updated_by: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
 
 
 class IdempotencyKey(Base):
@@ -240,6 +258,38 @@ class Database:
     async def create_all(self) -> None:
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if self.engine.url.get_backend_name() == "sqlite":
+                await conn.run_sync(self._migrate_sqlite)
+
+    @staticmethod
+    def _migrate_sqlite(conn: Any) -> None:
+        """Add columns introduced after the initial schema to existing DBs."""
+        from sqlalchemy import inspect
+
+        inspector = inspect(conn)
+        existing_tables = set(inspector.get_table_names())
+        wanted: dict[str, dict[str, str]] = {
+            "api_keys": {
+                "monthly_asr_seconds_limit": "INTEGER",
+                "monthly_llm_tokens_limit": "INTEGER",
+            },
+            "tts_requests": {
+                "service": "VARCHAR(16) NOT NULL DEFAULT 'tts'",
+                "usage_value": "FLOAT NOT NULL DEFAULT 0.0",
+            },
+        }
+        for table, columns in wanted.items():
+            if table not in existing_tables:
+                continue
+            have = {c["name"] for c in inspector.get_columns(table)}
+            for name, ddl in columns.items():
+                if name not in have:
+                    conn.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}")
+            if table == "tts_requests":
+                conn.exec_driver_sql(
+                    "UPDATE tts_requests SET usage_value = text_chars "
+                    "WHERE service = 'tts' AND usage_value = 0"
+                )
 
     async def dispose(self) -> None:
         await self.engine.dispose()

@@ -61,6 +61,7 @@
     overviewByMode: $("#overview-by-mode"),
     overviewByFormat: $("#overview-by-format"),
     overviewBySource: $("#overview-by-source"),
+    overviewByService: $("#overview-by-service"),
     overviewTopVoices: $("#overview-top-voices"),
     overviewTopKeys: $("#overview-top-keys"),
     overviewRecent: $("#overview-recent"),
@@ -151,6 +152,21 @@
     systemDb: $("#system-db"),
     systemCatalog: $("#system-catalog"),
     systemSettings: $("#system-settings"),
+    rcForm: $("#rc-form"),
+    rcStatus: $("#rc-status"),
+    rcDeployHint: $("#rc-deploy-hint"),
+    rcError: $("#rc-error"),
+    rcApply: $("#rc-apply"),
+    rcDeploy: $("#rc-deploy"),
+    rcLlmMode: $("#rc-llm-mode"),
+    rcLlmPreset: $("#rc-llm-preset"),
+    rcLlmModel: $("#rc-llm-model"),
+    rcLlmUrl: $("#rc-llm-url"),
+    rcAsrPreset: $("#rc-asr-preset"),
+    rcAsrModel: $("#rc-asr-model"),
+    rcLlmUtil: $("#rc-llm-util"),
+    rcAsrUtil: $("#rc-asr-util"),
+    rcNumStep: $("#rc-num-step"),
   };
 
   // -------------------------------------------------------------- helpers --
@@ -184,6 +200,17 @@
       user: "User web",
     };
     return map[source] || source || "—";
+  }
+
+  function serviceLabel(service) {
+    const map = { tts: "TTS (ký tự)", asr: "ASR (giây audio)", llm: "LLM (token)" };
+    return map[service] || service || "—";
+  }
+
+  function serviceUnit(service) {
+    if (service === "asr") return "giây";
+    if (service === "llm") return "token";
+    return "ký tự";
   }
 
   function genderLabel(value) {
@@ -292,13 +319,17 @@
     }, 0);
     return items
       .map(function (item) {
-        const value = opts.label ? opts.label(item.value) : item.value || "—";
+        const key = item.value !== undefined ? item.value : item.service;
+        const value = opts.label ? opts.label(key) : key || "—";
         const width = max ? Math.max(2, Math.round((Number(item.requests || 0) / max) * 100)) : 0;
         const pct = total ? Math.round((Number(item.requests || 0) / total) * 100) : 0;
+        const usageText = item.service
+          ? fmt.num(item.usage_value) + " " + serviceUnit(item.service)
+          : fmt.num(item.characters) + " ký tự";
         return (
           '<div class="progress-item">' +
           '<div class="row"><span>' + esc(value) + "</span>" +
-          '<span class="muted">' + fmt.num(item.requests) + " yêu cầu · " + pct + "% · " + fmt.num(item.characters) + " ký tự</span></div>" +
+          '<span class="muted">' + fmt.num(item.requests) + " yêu cầu · " + pct + "% · " + usageText + "</span></div>" +
           '<div class="progress-track"><span style="width:' + width + '%"></span></div>' +
           "</div>"
         );
@@ -502,6 +533,8 @@
         fmt.pct(summary.success_rate || 0) + " · " + fmt.num(summary.failed || 0) + " lỗi"
       ),
       kpiCard("Ký tự đã tổng hợp", fmt.num(summary.characters || 0), "tổng văn bản thành công"),
+      kpiCard("ASR audio", fmt.secs(summary.asr_seconds || 0), "giây audio đã phiên âm"),
+      kpiCard("LLM tokens", fmt.num(summary.llm_tokens || 0), "input + output"),
       kpiCard(
         "Thời lượng audio",
         fmt.secs(summary.audio_seconds || 0),
@@ -534,6 +567,7 @@
       },
     });
     els.overviewBySource.innerHTML = progressList(data.by_source || [], { label: sourceLabel });
+    els.overviewByService.innerHTML = progressList(data.by_service || [], { label: serviceLabel });
 
     const voices = data.top_voices || [];
     els.overviewTopVoices.innerHTML = voices.length
@@ -828,6 +862,8 @@
       fmt.num(d.characters) +
       " ký tự · audio " +
       fmt.secs(d.audio_seconds) +
+      (Number(d.asr_seconds || 0) > 0 ? " · ASR " + fmt.secs(d.asr_seconds) : "") +
+      (Number(d.llm_tokens || 0) > 0 ? " · LLM " + fmt.num(d.llm_tokens) + " token" : "") +
       (d.avg_processing_ms !== null && d.avg_processing_ms !== undefined ? " · TB " + fmt.ms(d.avg_processing_ms) : "");
   }
 
@@ -847,15 +883,27 @@
     );
   }
 
-  function quotaText(key) {
-    if (key.monthly_char_limit === null || key.monthly_char_limit === undefined) {
-      return '<span class="muted">Không giới hạn</span>';
+  function quotaLine(label, used, limit, unit) {
+    used = Number(used || 0);
+    if (limit === null || limit === undefined) {
+      return '<div class="small muted">' + label + ": " + fmt.num(used) + " " + unit + " / ∞</div>";
     }
-    const used = key.usage ? Number(key.usage.month_characters || 0) : 0;
-    const limit = Number(key.monthly_char_limit);
+    limit = Number(limit);
     const pct = limit ? Math.round((used / limit) * 100) : 0;
     const cls = pct >= 100 ? "text-danger" : pct >= 80 ? "text-warn" : "";
-    return '<span class="' + cls + '">' + fmt.num(used) + " / " + fmt.num(limit) + '</span><div class="small muted">' + pct + "% đã dùng</div>";
+    return (
+      '<div class="small ' + cls + '">' + label + ": " + fmt.num(used) + " / " + fmt.num(limit) +
+      " " + unit + " (" + pct + "%)</div>"
+    );
+  }
+
+  function quotaText(key) {
+    const byService = key.usage && key.usage.month_by_service ? key.usage.month_by_service : {};
+    return [
+      quotaLine("TTS", byService.tts !== undefined ? byService.tts : key.usage && key.usage.month_characters, key.monthly_char_limit, "ký tự"),
+      quotaLine("ASR", byService.asr, key.monthly_asr_seconds_limit, "giây"),
+      quotaLine("LLM", byService.llm, key.monthly_llm_tokens_limit, "token"),
+    ].join("");
   }
 
   function keyRow(k) {
@@ -881,7 +929,10 @@
       '<td class="num">' + fmt.num(k.rate_limit_rpm) + "</td>" +
       "<td>" + quotaText(k) + "</td>" +
       '<td class="num">' + fmt.num(u.total_requests || 0) +
-      '<div class="small muted">' + fmt.num(u.characters || 0) + " ký tự</div></td>" +
+      '<div class="small muted">' + fmt.num(u.characters || 0) + " ký tự" +
+      (Number((u.month_by_service || {}).asr || 0) > 0 ? " · " + fmt.secs(u.month_by_service.asr) + " ASR" : "") +
+      (Number((u.month_by_service || {}).llm || 0) > 0 ? " · " + fmt.num(u.month_by_service.llm) + " LLM token" : "") +
+      "</div></td>" +
       '<td class="small">' + (k.expires_at ? esc(fmt.datetime(k.expires_at)) : '<span class="muted">Không hết hạn</span>') + "</td>" +
       '<td class="small">' + (k.last_used_at ? esc(fmt.timeAgo(k.last_used_at)) : '<span class="muted">Chưa dùng</span>') + "</td>" +
       "<td>" + actions + "</td>" +
@@ -932,7 +983,9 @@
           ["Key ID", k.id],
           ["Masked", k.masked_key],
           ["Rate limit", fmt.num(k.rate_limit_rpm) + " req/phút"],
-          ["Hạn mức tháng", k.monthly_char_limit === null || k.monthly_char_limit === undefined ? "Không giới hạn" : fmt.num(k.monthly_char_limit) + " ký tự"],
+          ["Hạn mức TTS / tháng", k.monthly_char_limit === null || k.monthly_char_limit === undefined ? "Không giới hạn" : fmt.num(k.monthly_char_limit) + " ký tự"],
+          ["Hạn mức ASR / tháng", k.monthly_asr_seconds_limit === null || k.monthly_asr_seconds_limit === undefined ? "Không giới hạn" : fmt.num(k.monthly_asr_seconds_limit) + " giây audio"],
+          ["Hạn mức LLM / tháng", k.monthly_llm_tokens_limit === null || k.monthly_llm_tokens_limit === undefined ? "Không giới hạn" : fmt.num(k.monthly_llm_tokens_limit) + " token"],
           ["Hết hạn", k.expires_at ? fmt.datetime(k.expires_at) : "Không hết hạn"],
         ]) +
         "</div>" +
@@ -955,7 +1008,9 @@
         '<label class="field">Tên key *<input type="text" id="kc-name" maxlength="100" placeholder="Ví dụ: Agent sản xuất" required></label>' +
         '<label class="field">Hết hạn sau (ngày)<input type="number" id="kc-expires" min="1" max="3650" step="1" placeholder="Để trống = không hết hạn"></label>' +
         '<label class="field">Rate limit (req/phút)<input type="number" id="kc-rpm" min="1" max="100000" step="1" placeholder="Mặc định hệ thống"></label>' +
-        '<label class="field">Hạn mức ký tự / tháng<input type="number" id="kc-monthly" min="1" step="1" placeholder="Mặc định hệ thống"></label>' +
+        '<label class="field">Hạn mức ký tự TTS / tháng<input type="number" id="kc-monthly" min="1" step="1" placeholder="Mặc định hệ thống"></label>' +
+        '<label class="field">Hạn mức ASR (giây audio) / tháng<input type="number" id="kc-asr" min="1" step="1" placeholder="Mặc định hệ thống"></label>' +
+        '<label class="field">Hạn mức LLM (token) / tháng<input type="number" id="kc-llm" min="1" step="1" placeholder="Mặc định hệ thống"></label>' +
         "</div>" +
         '<label class="field">Ghi chú<textarea id="kc-notes" rows="2" maxlength="1000" placeholder="Mục đích sử dụng, người phụ trách…"></textarea></label>' +
         '<div id="kc-error" class="alert error" hidden></div>' +
@@ -987,6 +1042,10 @@
       if (rpm) body.rate_limit_rpm = Number(rpm);
       const monthly = Mojo.$("#kc-monthly", modal).value.trim();
       if (monthly) body.monthly_char_limit = Number(monthly);
+      const asrLimit = Mojo.$("#kc-asr", modal).value.trim();
+      if (asrLimit) body.monthly_asr_seconds_limit = Number(asrLimit);
+      const llmLimit = Mojo.$("#kc-llm", modal).value.trim();
+      if (llmLimit) body.monthly_llm_tokens_limit = Number(llmLimit);
       const notes = Mojo.$("#kc-notes", modal).value.trim();
       if (notes) body.notes = notes;
       submit.disabled = true;
@@ -1033,10 +1092,12 @@
         '<label class="field">Tên key *<input type="text" id="ke-name" maxlength="100" value="' + attr(key.name) + '" required></label>' +
         '<label class="field">Hết hạn lúc (giờ địa phương)<input type="datetime-local" id="ke-expires" value="' + attr(isoToLocalInput(key.expires_at)) + '"></label>' +
         '<label class="field">Rate limit (req/phút)<input type="number" id="ke-rpm" min="1" max="100000" step="1" value="' + attr(key.rate_limit_rpm) + '"></label>' +
-        '<label class="field">Hạn mức ký tự / tháng<input type="number" id="ke-monthly" min="1" step="1" value="' + attr(key.monthly_char_limit === null || key.monthly_char_limit === undefined ? "" : key.monthly_char_limit) + '" placeholder="Để trống = không giới hạn"></label>' +
+        '<label class="field">Hạn mức ký tự TTS / tháng<input type="number" id="ke-monthly" min="1" step="1" value="' + attr(key.monthly_char_limit === null || key.monthly_char_limit === undefined ? "" : key.monthly_char_limit) + '" placeholder="Để trống = không giới hạn"></label>' +
+        '<label class="field">Hạn mức ASR (giây) / tháng<input type="number" id="ke-asr" min="1" step="1" value="' + attr(key.monthly_asr_seconds_limit === null || key.monthly_asr_seconds_limit === undefined ? "" : key.monthly_asr_seconds_limit) + '" placeholder="Để trống = không giới hạn"></label>' +
+        '<label class="field">Hạn mức LLM (token) / tháng<input type="number" id="ke-llm" min="1" step="1" value="' + attr(key.monthly_llm_tokens_limit === null || key.monthly_llm_tokens_limit === undefined ? "" : key.monthly_llm_tokens_limit) + '" placeholder="Để trống = không giới hạn"></label>' +
         "</div>" +
         '<label class="field">Ghi chú<textarea id="ke-notes" rows="2" maxlength="1000">' + esc(key.notes || "") + "</textarea></label>" +
-        '<div class="small muted">Xóa ngày hết hạn để key không bao giờ hết hạn. Hạn mức tháng tính theo ký tự của các yêu cầu thành công/đang xử lý, reset đầu tháng UTC.</div>' +
+        '<div class="small muted">Xóa ngày hết hạn để key không bao giờ hết hạn. Hạn mức theo từng dịch vụ (TTS: ký tự, ASR: giây audio, LLM: input + output token) tính trên yêu cầu thành công/đang xử lý, reset đầu tháng UTC.</div>' +
         '<div id="ke-error" class="alert error" hidden></div>' +
         '<div class="modal-actions"><button type="button" class="btn" data-modal-close>Hủy</button>' +
         '<button type="submit" class="btn btn-primary" id="ke-submit">Lưu thay đổi</button></div>' +
@@ -1083,6 +1144,21 @@
       }
       const oldMonthly = key.monthly_char_limit === null || key.monthly_char_limit === undefined ? null : Number(key.monthly_char_limit);
       if (monthly !== oldMonthly) body.monthly_char_limit = monthly;
+      const limitFields = [
+        ["ke-asr", "monthly_asr_seconds_limit", "Hạn mức ASR"],
+        ["ke-llm", "monthly_llm_tokens_limit", "Hạn mức LLM"],
+      ];
+      for (const [id, field, label] of limitFields) {
+        const raw = Mojo.$("#" + id, modal).value.trim();
+        const val = raw ? Number(raw) : null;
+        if (raw && (!val || val < 1)) {
+          errBox.textContent = label + " phải là số nguyên dương hoặc để trống.";
+          errBox.hidden = false;
+          return;
+        }
+        const old = key[field] === null || key[field] === undefined ? null : Number(key[field]);
+        if (val !== old) body[field] = val;
+      }
       const notes = Mojo.$("#ke-notes", modal).value.trim();
       const oldNotes = key.notes || "";
       if (notes !== oldNotes) body.notes = notes || null;
@@ -1174,12 +1250,23 @@
       const k = data.key || {};
       const u = data.usage || k.usage || {};
       const quota = data.quota || {};
+      const quotas = data.quotas || { tts: quota };
       const rl = data.rate_limit || {};
       const recent = data.recent_requests || [];
-      const quotaHtml = quota.unlimited
-        ? '<span class="badge">Không giới hạn</span>'
-        : '<span class="' + (quota.remaining === 0 ? "text-danger" : "") + '">' + fmt.num(quota.used || 0) + " / " + fmt.num(quota.limit) + " ký tự</span>" +
-          '<div class="small muted">Còn ' + fmt.num(quota.remaining) + " · reset " + esc(fmt.datetime(quota.resets_at)) + "</div>";
+      const quotaHtml = ["tts", "asr", "llm"]
+        .map(function (svc) {
+          const q = quotas[svc] || {};
+          const line = q.unlimited
+            ? '<span class="muted">∞</span>'
+            : '<span class="' + (q.remaining === 0 ? "text-danger" : "") + '">' + fmt.num(q.used || 0) + " / " + fmt.num(q.limit) + "</span>";
+          return (
+            '<div><strong>' + serviceLabel(svc) + ":</strong> " + line +
+            (q.unlimited ? "" : ' <span class="small muted">còn ' + fmt.num(q.remaining) + "</span>") +
+            "</div>"
+          );
+        })
+        .join("") +
+        '<div class="small muted">Reset ' + esc(fmt.datetime(quota.resets_at)) + "</div>";
       body.className = "";
       body.innerHTML =
         '<div class="row row-between row-wrap" style="margin-bottom:12px">' +
@@ -1194,6 +1281,8 @@
         statBox("Audio", fmt.secs(u.audio_seconds || 0)) +
         statBox("Tháng này", fmt.num(u.month_requests || 0) + " yêu cầu") +
         statBox("Ký tự tháng", fmt.num(u.month_characters || 0)) +
+        statBox("ASR tháng", fmt.secs((u.month_by_service || {}).asr || 0)) +
+        statBox("LLM token tháng", fmt.num((u.month_by_service || {}).llm || 0)) +
         statBox("Rate limit", fmt.num(rl.limit_rpm) + " rpm · còn " + fmt.num(rl.remaining)) +
         "</div>" +
         '<div class="grid-2">' +
@@ -1665,7 +1754,7 @@
     if (mode === "auto") {
       els.pgHint.textContent = "Tự động: OmniVoice tự chọn giọng phù hợp với nội dung.";
     } else if (mode === "design") {
-      els.pgHint.textContent = "Thiết kế giọng: mô tả giọng bằng ngôn ngữ tự nhiên (instruct).";
+      els.pgHint.textContent = "Thiết kế giọng: dùng các thẻ ngắn cách nhau bằng dấu phẩy, ví dụ \"female, young adult, moderate pitch, vietnamese accent\".";
     } else {
       els.pgHint.textContent = "Clone giọng: chọn giọng từ catalog hoặc dán voice_id.";
     }
@@ -2014,7 +2103,10 @@
     max_text_chars: "Giới hạn ký tự / yêu cầu",
     default_format: "Định dạng mặc định",
     default_rate_limit_rpm: "Rate limit mặc định (rpm)",
-    default_monthly_char_limit: "Hạn mức tháng mặc định",
+    default_monthly_char_limit: "Hạn mức TTS tháng mặc định (ký tự)",
+    default_monthly_asr_seconds_limit: "Hạn mức ASR tháng mặc định (giây)",
+    default_monthly_llm_tokens_limit: "Hạn mức LLM tháng mặc định (token)",
+    default_num_step: "Số bước TTS mặc định",
     voice_data_url: "Nguồn catalog giọng nói",
     voice_sync_interval_seconds: "Chu kỳ đồng bộ catalog (giây)",
     voice_sync_on_startup: "Đồng bộ khi khởi động",
@@ -2173,11 +2265,132 @@
       const data = await Mojo.api("/api/admin/system");
       state.system = data;
       renderSystem(data);
+      await loadRuntimeConfig();
     } catch (err) {
       errorToast(err, "Không tải được thông tin hệ thống");
     } finally {
       els.systemRefresh.disabled = false;
     }
+  }
+
+  function fillPresetSelect(select, presets, currentModel) {
+    if (!select) return;
+    const options = (presets || []).map(function (p) {
+      return '<option value="' + attr(p.id) + '">' + esc(p.label) + "</option>";
+    });
+    options.push('<option value="__custom__">Tuỳ chỉnh (HF model ID)</option>');
+    const match = (presets || []).find(function (p) {
+      return p.model === currentModel;
+    });
+    select.innerHTML = options.join("");
+    select.value = match ? match.id : "__custom__";
+  }
+
+  function updateRuntimeConfigMode() {
+    if (!els.rcLlmMode) return;
+    const external = els.rcLlmMode.value === "external";
+    if (els.rcLlmUrl) {
+      els.rcLlmUrl.disabled = !external;
+      const field = els.rcLlmUrl.closest(".field");
+      if (field) field.hidden = !external;
+    }
+    if (els.rcDeploy) {
+      els.rcDeploy.disabled = external;
+      els.rcDeploy.title = external ? "Chế độ LLM ngoài không cần triển khai GPU" : "";
+    }
+  }
+
+  async function loadRuntimeConfig() {
+    if (!state.me || !els.rcForm) return;
+    try {
+      const data = await Mojo.api("/api/admin/runtime-config");
+      state.runtimeConfig = data;
+      const c = data.config || {};
+      fillPresetSelect(els.rcLlmPreset, (data.presets || {}).llm, c.llm_model);
+      fillPresetSelect(els.rcAsrPreset, (data.presets || {}).asr, c.asr_model);
+      els.rcLlmMode.value = c.llm_mode || "local";
+      els.rcLlmModel.value = c.llm_model || "";
+      els.rcLlmUrl.value = c.llm_external_base_url || "";
+      els.rcAsrModel.value = c.asr_model || "";
+      els.rcLlmUtil.value = c.llm_gpu_utilization !== undefined ? c.llm_gpu_utilization : 0.55;
+      els.rcAsrUtil.value = c.asr_gpu_utilization !== undefined ? c.asr_gpu_utilization : 0.16;
+      els.rcNumStep.value = c.default_num_step === null || c.default_num_step === undefined ? "" : c.default_num_step;
+      const deployReady = !!(data.deploy || {}).configured;
+      els.rcStatus.textContent = deployReady ? "GitHub Actions: sẵn sàng" : "Chưa cấu hình deploy token";
+      els.rcStatus.className = "badge " + (deployReady ? "ok" : "warn");
+      els.rcDeployHint.textContent = deployReady
+        ? "Áp dụng & triển khai tạo lại container mojo-llm / mojo-asr qua GitHub Actions (~vài phút tải model)."
+        : "Để triển khai model local, đặt MOJO_DEPLOY_GITHUB_TOKEN trên server.";
+      updateRuntimeConfigMode();
+    } catch (err) {
+      errorToast(err, "Không tải được cấu hình dịch vụ");
+    }
+  }
+
+  function bindRuntimeConfig() {
+    if (!els.rcForm) return;
+    if (els.rcLlmPreset) {
+      els.rcLlmPreset.addEventListener("change", function () {
+        const presets = (state.runtimeConfig && state.runtimeConfig.presets && state.runtimeConfig.presets.llm) || [];
+        const found = presets.find(function (p) {
+          return p.id === els.rcLlmPreset.value;
+        });
+        if (found) els.rcLlmModel.value = found.model;
+      });
+    }
+    if (els.rcAsrPreset) {
+      els.rcAsrPreset.addEventListener("change", function () {
+        const presets = (state.runtimeConfig && state.runtimeConfig.presets && state.runtimeConfig.presets.asr) || [];
+        const found = presets.find(function (p) {
+          return p.id === els.rcAsrPreset.value;
+        });
+        if (found) els.rcAsrModel.value = found.model;
+      });
+    }
+    if (els.rcLlmMode) els.rcLlmMode.addEventListener("change", updateRuntimeConfigMode);
+    els.rcForm.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      els.rcError.hidden = true;
+      const deploy = !!(event.submitter && event.submitter.dataset && event.submitter.dataset.deploy === "true");
+      const body = {
+        llm_mode: els.rcLlmMode.value,
+        llm_model: els.rcLlmModel.value.trim(),
+        asr_model: els.rcAsrModel.value.trim(),
+        llm_gpu_utilization: Number(els.rcLlmUtil.value),
+        asr_gpu_utilization: Number(els.rcAsrUtil.value),
+        default_num_step: els.rcNumStep.value.trim() ? Number(els.rcNumStep.value) : null,
+        deploy: deploy,
+      };
+      if (body.llm_mode === "external") body.llm_external_base_url = els.rcLlmUrl.value.trim();
+      const buttons = [els.rcApply, els.rcDeploy];
+      buttons.forEach(function (b) {
+        if (b) b.disabled = true;
+      });
+      try {
+        const data = await Mojo.api("/api/admin/runtime-config", {
+          method: "PUT",
+          body: body,
+          csrf: state.csrf,
+          timeoutMs: 60 * 1000,
+        });
+        if (data.deploy && data.deploy.dispatched) {
+          Mojo.toast("Đã gửi lệnh triển khai model lên GitHub Actions.", "ok", 4000);
+        } else {
+          Mojo.toast("Đã áp dụng cấu hình dịch vụ.", "ok", 2600);
+        }
+        await loadRuntimeConfig();
+        loadSystem();
+      } catch (err) {
+        if (isAuthError(err)) return;
+        els.rcError.textContent = Mojo.readError(err);
+        els.rcError.hidden = false;
+      } finally {
+        buttons.forEach(function (b) {
+          if (b) b.disabled = false;
+        });
+        updateRuntimeConfigMode();
+      }
+    });
   }
 
   async function reloadEngine() {
@@ -2364,6 +2577,7 @@
     // System
     els.systemRefresh.addEventListener("click", loadSystem);
     els.engineReloadBtn.addEventListener("click", reloadEngine);
+    bindRuntimeConfig();
 
     // Browser hash navigation.
     window.addEventListener("hashchange", function () {

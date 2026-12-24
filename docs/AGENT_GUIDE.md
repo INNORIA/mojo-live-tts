@@ -1,8 +1,8 @@
-# Mojo TTS — Hướng dẫn cho Agent
+# Mojo (TTS · ASR · LLM) — Hướng dẫn cho Agent
 
-Tài liệu đầy đủ để một Agent (hoặc lập trình viên) gọi **Mojo TTS** thành công trong lần đầu:
-xác thực, khám phá giọng, tổng hợp giọng nói, xử lý lỗi, retry/idempotency, quota, và các
-endpoint quản trị. Mọi URL trong tài liệu tính từ `BASE_URL` (ví dụ `http://127.0.0.1:8000`
+Tài liệu đầy đủ để một Agent (hoặc lập trình viên) gọi **Mojo** thành công trong lần đầu:
+xác thực, khám phá giọng, tổng hợp giọng nói (kể cả streaming theo câu), ASR, LLM, xử lý lỗi,
+retry/idempotency, ba hạn mức tháng riêng biệt, và các endpoint quản trị. Mọi URL trong tài liệu tính từ `BASE_URL` (ví dụ `http://127.0.0.1:8000`
 hoặc `https://tts.example.com`). OpenAPI máy đọc: `GET {BASE_URL}/openapi.json`; Swagger UI:
 `GET {BASE_URL}/docs`.
 
@@ -14,10 +14,16 @@ hoặc `https://tts.example.com`). OpenAPI máy đọc: `GET {BASE_URL}/openapi.
 
 - **Auth API**: header `Authorization: Bearer mjk_...`. API key do admin cấp qua `/admin`
   hoặc `POST /api/admin/keys`. Key chỉ hiện một lần khi tạo/rotate — hãy lưu ngay.
-- **Model duy nhất**: `mojo-tts-1` (alias: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`).
-- **Tổng hợp giọng**: `POST /v1/tts` (native, khuyến nghị) hoặc `POST /v1/audio/speech`
-  (tương thích OpenAI). Cả hai **trả về bytes audio** (không phải JSON), `Content-Type` theo
-  `response_format`.
+- **Ba dịch vụ dùng chung một API key, quota tháng tính riêng**:
+  - TTS `mojo-tts-1` (alias: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`) → **ký tự văn bản**.
+  - ASR `cohere` (Cohere Transcribe 2.0) → **giây audio**.
+  - LLM `Qwen/Qwen3-14B-AWQ` mặc định (admin có thể đổi preset hoặc dùng LLM ngoài) → **input + output token**.
+- **Tổng hợp giọng**: `POST /v1/tts` (native, khuyến nghị), `POST /v1/tts/stream` (streaming
+  audio theo từng câu cho robot, NDJSON/SSE), hoặc `POST /v1/audio/speech` (tương thích OpenAI).
+  Hai endpoint đầu trả bytes audio; `/v1/tts/stream` trả luồng frame chứa base64 PCM16 24 kHz mono.
+- **ASR & LLM**: `POST /v1/audio/transcriptions` (multipart) và `POST /v1/chat/completions`
+  (JSON/SSE), tương thích OpenAI. Chưa có `/v1/agent/converse`: Robot Agent tự ghép
+  ASR → LLM → `/v1/tts/stream` theo câu.
 - **3 chế độ** (chọn bằng trường trong body, không cần tham số riêng):
   - `auto`: không có `voice_id` và không có `instruct` → OmniVoice tự chọn giọng.
   - `design`: có `instruct` (mô tả giọng, ví dụ `"female, young adult, moderate pitch, british accent"`) → tạo giọng theo mô tả.
@@ -26,8 +32,10 @@ hoặc `https://tts.example.com`). OpenAPI máy đọc: `GET {BASE_URL}/openapi.
 - **Định dạng**: `mp3` (mặc định), `wav`, `flac`, `opus`, `aac`, `pcm` (24 kHz mono s16le).
   `Content-Type`: `audio/mpeg`, `audio/wav`, `audio/flac`, `audio/ogg` (opus), `audio/aac`, `audio/pcm`.
 - **Giới hạn mặc định**: `text` 1..5000 ký tự (`MOJO_MAX_TEXT_CHARS`), `speed` 0.5..1.5,
-  `duration` 0.5..300 giây (ưu tiên hơn `speed`), rate limit 60 request/phút/key (cấu hình theo
-  key), quota ký tự theo tháng UTC (tùy key, có thể không giới hạn).
+  `duration` 0.5..300 giây (ưu tiên hơn `speed`), rate limit 60 request/phút/key dùng chung
+  cả 3 dịch vụ (cấu hình theo key), ba quota tháng UTC độc lập: TTS ký tự
+  (`monthly_char_limit`), ASR giây (`monthly_asr_seconds_limit`), LLM token
+  (`monthly_llm_tokens_limit`); `null` = không giới hạn.
 - **Lỗi**: luôn là JSON `{"error":{"code","message","type","param","request_id"}}`; mọi response
   có header `X-Request-Id`. Khi báo lỗi cho người dùng, gửi kèm `error.code` + `request_id`.
 - **Chống trùng**: gửi `Idempotency-Key` cho mỗi lần gọi TTS; retry cùng key + cùng payload sẽ
@@ -46,7 +54,8 @@ Content-Type: application/json
 
 - Định dạng key: `mjk_` + 43 ký tự URL-safe. Không log/echo key đầy đủ.
 - Key có thể có: `expires_at` (hết hạn → `401 key_expired`), trạng thái `revoked`
-  (`401 key_revoked`), `rate_limit_rpm`, `monthly_char_limit`.
+  (`401 key_revoked`), `rate_limit_rpm` (dùng chung), và ba hạn mức tháng riêng
+  `monthly_char_limit` (TTS), `monthly_asr_seconds_limit` (ASR), `monthly_llm_tokens_limit` (LLM).
 - Thiếu header → `401 unauthenticated`; key sai → `401 invalid_api_key`.
 - Kiểm tra key & hạn mức hiện tại: `GET /v1/me` (Bearer).
 
@@ -65,7 +74,7 @@ curl -s -c cookies.txt -X POST "$BASE_URL/api/admin/login" \
 curl -s -b cookies.txt -X POST "$BASE_URL/api/admin/keys" \
   -H "Content-Type: application/json" \
   -H "X-CSRF-Token: <csrf_token>" \
-  -d '{"name":"agent-1","rate_limit_rpm":60,"monthly_char_limit":100000,"expires_in_days":30}'
+  -d '{"name":"agent-1","rate_limit_rpm":60,"monthly_char_limit":100000,"monthly_asr_seconds_limit":3600,"monthly_llm_tokens_limit":2000000,"expires_in_days":30}'
 # 201 -> {"object":"api_key","api_key":"mjk_...","key":{...},"quota":{...},"warning":"..."}
 ```
 
@@ -329,6 +338,86 @@ Gửi `Idempotency-Key` (chuỗi tùy ý ≤ 200 ký tự, duy nhất trong ph�
 Chiến lược retry an toàn: đặt `Idempotency-Key` cố định cho một nội dung (ví dụ UUID sinh một
 lần ở client) và retry cùng key khi gặp lỗi mạng, `429`, `503`, `504`.
 
+### 4.6. Streaming theo câu `POST /v1/tts/stream` (robot, TTFA thấp)
+
+Dành cho hội thoại robot: văn bản được chia theo câu, **một `VoiceClonePrompt` được tái dùng**
+cho toàn bộ request, và audio được phát ngay khi sinh xong từng câu thay vì đợi đủ đoạn.
+
+- Body: **giống hệt** `POST /v1/tts` (cùng `text`, `voice_id`/`instruct`, `options`, ...).
+- Chọn định dạng qua header `Accept`:
+  - `application/x-ndjson` (mặc định): mỗi dòng là một JSON.
+  - `text/event-stream`: SSE, mỗi event `data: <json>\n\n`.
+- Response headers: `Cache-Control: no-store`, `X-Accel-Buffering: no`, `X-Mojo-Request-Id`,
+  `X-Mojo-Mode`, `X-RateLimit-*`, `X-Mojo-Quota-*` (quota TTS tính theo ký tự văn bản vào,
+  giống `/v1/tts`).
+- Frame:
+  ```json
+  {"type":"chunk","index":0,"text":"Chào bạn.","audio":"<base64 PCM16 24kHz mono>","sample_rate":24000,"duration_seconds":1.12}
+  {"type":"done","request_id":"req_...","audio_duration_seconds":3.4,"chunks":2}
+  {"type":"error","code":"...","message":"..."}
+  ```
+- Client giải mã `audio` từ base64, nối theo `index` để phát liền mạch (PCM16 s16le 24 kHz mono;
+  có thể phát trực tiếp qua Web Audio / gửi vào bộ đệm phát của robot). Khi xong, các chunk được
+  nối và lưu thành file audio để tải lại qua `/v1/usage/requests/{id}/audio`.
+- Ví dụ (Python, NDJSON):
+  ```python
+  import base64, json, httpx
+  with httpx.Client(base_url=BASE, timeout=180.0) as client:
+      client.headers["Authorization"] = f"Bearer {KEY}"
+      with client.stream("POST", "/v1/tts/stream", json={
+          "text": "Chào bạn. Hôm nay thời tiết thế nào?",
+          "voice_id": voice_id, "language": "vi",
+      }) as r:
+          r.raise_for_status()
+          pcm = bytearray()
+          for line in r.iter_lines():
+              if not line: continue
+              frame = json.loads(line)
+              if frame["type"] == "chunk":
+                  pcm += base64.b64decode(frame["audio"])
+              elif frame["type"] == "error":
+                  raise RuntimeError(frame["message"])
+  ```
+  Với SSE, thêm `headers={"Accept": "text/event-stream"}` và đọc dòng bắt đầu bằng `data:`.
+
+### 4.7. ASR `POST /v1/audio/transcriptions` (tính giây audio)
+
+- Multipart form (tương thích OpenAI):
+  - `file` (bắt buộc): `mp3`, `wav`, `flac`, `ogg`, `webm`, `m4a`, … tối đa
+    `MOJO_ASR_MAX_FILE_BYTES` (mặc định 50 MiB; vượt → `413 payload_too_large`).
+  - Tuỳ chọn: `model` (mặc định `cohere`), `language` (vd `vi`), `response_format`
+    (`json` mặc định | `text` | `srt` | `vtt` | `verbose_json`), `prompt`, `temperature`,
+    `timestamp_granularities` (`word`, `segment` — với `verbose_json`).
+- Response: passthrough từ `mojo-asr` (Cohere Transcribe 2.0 trên vLLM), kèm headers
+  `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`, `X-Mojo-Usage-Value` (giây audio), `X-Mojo-Quota-*`,
+  `X-RateLimit-*`.
+- Số giây lấy từ probe file audio thực tế (fallback `kích thước / 16000`); quota riêng
+  `monthly_asr_seconds_limit`, lưu vào `tts_requests` với `service='asr'`.
+- Lỗi thường gặp: `400 empty_audio`, `400 asr_failed`, `503 asr_unavailable`.
+
+```bash
+curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $MOJO_KEY" \
+  -F "file=@audio.wav" -F "language=vi" -F "response_format=json"
+```
+
+### 4.8. LLM `POST /v1/chat/completions` (tính input + output token)
+
+- Body OpenAI-compatible: `messages`, `model` (mặc định model server), `stream`, `temperature`,
+  `max_tokens`, `tools`, …; response JSON hoặc SSE passthrough từ `mojo-llm`
+  (vLLM Qwen3) / LLM ngoài do admin cấu hình.
+- Khi `stream: true`, server tự thêm `stream_options.include_usage=true` để lấy số token chính
+  xác từ chunk cuối; nếu upstream không trả usage thì ước lượng từ input/output text.
+- Quota riêng `monthly_llm_tokens_limit` = `prompt_tokens + completion_tokens`, lưu vào
+  `tts_requests` với `service='llm'`; header `X-Mojo-Usage-Value` (token) ở chế độ JSON.
+- Lỗi thường gặp: `400 llm_failed`, `503 llm_unavailable`.
+
+```bash
+curl -s -X POST "$BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"system","content":"Bạn là trợ lý robot ngắn gọn bằng tiếng Việt."},{"role":"user","content":"Chào bạn"}],"stream":false}'
+```
+
 ## 5. Lỗi, retry & giới hạn
 
 ### 5.1. Định dạng lỗi
@@ -354,7 +443,9 @@ envelope này và có `X-Request-Id`. Hãy log `error.code` + `error.request_id`
 |---|---|---|
 | 400 | `invalid_request` | Body không hợp lệ (vd thiếu `instruct` cho design). |
 | 400 | `engine_rejected_request` | Engine từ chối tham số (vd `instruct` không hỗ trợ, xung đột reference/instruct). Sửa nội dung. |
-| 400 | `voice_not_cloneable` (param `voice_id`) | Giọng không có sample, hoặc thiếu transcript và server tắt ASR. Chọn giọng khác hoặc `auto`/`design`. |
+| 400 | `voice_not_cloneable` (param `voice_id`) | Giọng không có sample, hoặc thiếu transcript và không lấy được transcript qua ASR. Chọn giọng khác hoặc `auto`/`design`. |
+| 400 | `asr_failed` / `llm_failed` | Upstream ASR/LLM từ chối request; xem `error.message` để sửa audio/body. |
+| 400 | `empty_audio` | File upload ASR rỗng. |
 | 401 | `unauthenticated` | Thiếu/sai định dạng header `Authorization: Bearer ...`. |
 | 401 | `invalid_api_key` | Key không tồn tại. |
 | 401 | `key_revoked` / `key_expired` | Key bị thu hồi/hết hạn; xin key mới. |
@@ -367,18 +458,19 @@ envelope này và có `X-Request-Id`. Hãy log `error.code` + `error.request_id`
 | 404 | `audio_not_available` | Audio đã bị dọn theo retention hoặc request chưa/chưa có audio. |
 | 409 | `idempotency_conflict` / `idempotency_in_progress` / `idempotency_result_unavailable` | Xem 4.5. |
 | 409 | `engine_reload_not_allowed` | Admin reload engine khi engine đang ready. |
-| 413 | `payload_too_large` | Body vượt `MOJO_MAX_BODY_BYTES`. |
+| 413 | `payload_too_large` | Body JSON vượt `MOJO_MAX_BODY_BYTES`, hoặc file ASR vượt `MOJO_ASR_MAX_FILE_BYTES`. |
 | 422 | `invalid_request` (có `param`) | Validation schema (thiếu trường, sai kiểu/miền, trường lạ ở `/v1/tts`). |
 | 422 | `text_too_long` | `text`/`input` vượt `MOJO_MAX_TEXT_CHARS`. Chia nhỏ text. |
 | 422 | `missing_instructions` | `voice=design` nhưng thiếu `instructions`. |
 | 422 | `invalid_expiry` | Admin tạo/sửa key với `expires_at` trong quá khứ. |
-| 429 | `rate_limit_exceeded` | Vượt rate limit RPM; đọc `Retry-After` (giây) và `X-RateLimit-Reset`. |
-| 429 | `quota_exceeded` | Vượt quota ký tự tháng; đọc `Retry-After`, `X-Mojo-Quota-Reset`; chờ kỳ sau hoặc xin tăng quota. |
+| 429 | `rate_limit_exceeded` | Vượt rate limit RPM (dùng chung cả 3 dịch vụ); đọc `Retry-After` (giây) và `X-RateLimit-Reset`. |
+| 429 | `quota_exceeded` | Vượt quota tháng của **dịch vụ đang gọi** (TTS ký tự / ASR giây / LLM token); đọc `Retry-After`, `X-Mojo-Quota-*`, `X-Mojo-Quota-Reset`; chờ kỳ sau hoặc nhờ admin tăng hạn mức tương ứng. |
 | 429 | `too_many_attempts` | Sai đăng nhập admin/user quá nhiều lần từ một IP; chờ `Retry-After`. |
 | 500 | `synthesis_failed` / `audio_encoding_failed` / `audio_storage_failed` / `internal_error` | Lỗi phía server; retry sau, kèm `request_id` khi báo admin. |
 | 502 | `sample_unavailable` | Không tải được mẫu giọng từ nguồn catalog; thử lại hoặc giọng khác. |
 | 502 | `voices_sync_failed` | Admin sync catalog thất bại (mạng/nguồn). |
-| 503 | `engine_unavailable` | Engine đang load/chưa sẵn sàng/lỗi; kiểm tra `/readyz`, retry với backoff. |
+| 503 | `engine_unavailable` | Engine TTS đang load/chưa sẵn sàng/lỗi; kiểm tra `/readyz`, retry với backoff. |
+| 503 | `asr_unavailable` / `llm_unavailable` | Dịch vụ `mojo-asr` / `mojo-llm` chưa sẵn sàng hoặc sai key nội bộ; kiểm tra `/health` và cấu hình admin. |
 | 504 | `engine_timeout` | Suy luận vượt `MOJO_TTS_QUEUE_TIMEOUT_SECONDS`; giảm text/`num_step` hoặc thử lại. |
 
 Request bị từ chối do rate limit/quota vẫn được ghi vào lịch sử ở trạng thái `failed` (với
@@ -397,13 +489,13 @@ Tất cả endpoint dưới đây dùng Bearer key hiện tại; chỉ thấy d�
 
 | Method | Path | Mô tả |
 |---|---|---|
-| GET | `/v1/me` | Thông tin key (`id`, `name`, `masked_key`, `status`, `expires_at`, `usage:{total_requests,succeeded,failed,characters,audio_seconds,month_requests,month_characters}`, `quota`, `rate_limit`, `model`) |
-| GET | `/v1/usage/summary?days=14` | Summary theo khoảng `days` (1..90): `summary:{requests,succeeded,failed,characters,audio_seconds,audio_bytes,avg_processing_ms,p95_processing_ms,success_rate}`, `daily`, `top_voices`, `by_format`, `by_mode`, `by_source`, `quota`, `rate_limit`, `period` |
-| GET | `/v1/usage/requests` | Lịch sử request của key. Query: `status` (`queued`/`processing`/`succeeded`/`failed`), `mode`, `format`, `voice_id`, `days`, `limit` (1..100), `offset` |
-| GET | `/v1/usage/requests/{id}` | Chi tiết: thêm `text`, `instruct`, `options`, `audio_sha256`, `timings:{queue_ms,prep_ms,processing_ms,prompt_ms,generate_ms,total_ms}`, `client_ip`, `user_agent` |
+| GET | `/v1/me` | Thông tin key (`id`, `name`, `masked_key`, `status`, `expires_at`, `usage`, `quota` (TTS), `quotas:{tts,asr,llm}`, `rate_limit`, `model`) |
+| GET | `/v1/usage/summary?days=14` | Summary theo khoảng `days` (1..90): `summary`, `daily`, `by_service:{tts,asr,llm}`, `top_voices`, `by_format`, `by_mode`, `by_source`, `quota`, `rate_limit`, `period` |
+| GET | `/v1/usage/requests` | Lịch sử request của key. Query: `service` (`tts`/`asr`/`llm`), `status` (`queued`/`processing`/`succeeded`/`failed`), `mode`, `format`, `voice_id`, `days`, `limit` (1..100), `offset` |
+| GET | `/v1/usage/requests/{id}` | Chi tiết: thêm `service`, `usage_value` (ký tự / giây / token), `text`, `instruct`, `options`, `audio_sha256`, `timings:{queue_ms,prep_ms,processing_ms,prompt_ms,generate_ms,total_ms}`, `client_ip`, `user_agent` |
 | GET | `/v1/usage/requests/{id}/audio` | Tải audio còn lưu (thêm `?download=true` để attachment). `404 audio_not_available` nếu hết retention |
 
-Mỗi phần tử request có: `id`, `status`, `mode`, `model`, `language`, `voice_id`, `voice_name`,
+Mỗi phần tử request có: `id`, `service`, `usage_value`, `status`, `mode`, `model`, `language`, `voice_id`, `voice_name`,
 `response_format`, `speed`, `duration_requested`, `text_chars`, `text_preview`,
 `audio_duration_seconds`, `audio_bytes`, `content_type`, `error_code`, `error_message`,
 `http_status`, `queue_ms`, `processing_ms`, `total_ms`, `prompt_cache_hit`, `prompt_cache_used`,
@@ -476,20 +568,22 @@ Lỗi tập trung: mọi thao tác ghi đều ghi `audit_logs`.
 | POST | `/login` | body `{username,password}` → cookie + `csrf_token`, `expires_at`, `user` |
 | POST | `/logout` | xoá cookie |
 | GET | `/me` | session hiện tại + `csrf_token` + server info |
-| GET | `/overview?days=14` | KPI `summary`, `daily`, `top_voices`, `by_format`, `by_mode`, `by_source`, `top_keys`, `keys_summary`, `recent_errors`, `recent_requests`, `engine`, `catalog`, `voice_sync_runs` |
-| GET | `/keys?status=active\|revoked\|expired&q=&limit=&offset=` | danh sách key (kèm `usage`) |
-| POST | `/keys` | tạo key: `{name, expires_in_days? hoặc expires_at?, rate_limit_rpm?, monthly_char_limit?, notes?}` → 201 `{api_key, key, quota}` (api_key chỉ trả ở đây) |
-| GET | `/keys/{id}` | chi tiết key + usage + quota + rate_limit + recent requests + limits |
-| PATCH | `/keys/{id}` | sửa `name`, `expires_at`, `rate_limit_rpm`, `monthly_char_limit`, `notes` |
+| GET | `/overview?days=14` | KPI `summary`, `daily`, `by_service`, `top_voices`, `by_format`, `by_mode`, `by_source`, `top_keys`, `keys_summary`, `recent_errors`, `recent_requests`, `engine`, `catalog`, `voice_sync_runs` |
+| GET | `/keys?status=active\|revoked\|expired&q=&limit=&offset=` | danh sách key (kèm `usage`, `quotas`) |
+| POST | `/keys` | tạo key: `{name, expires_in_days? hoặc expires_at?, rate_limit_rpm?, monthly_char_limit?, monthly_asr_seconds_limit?, monthly_llm_tokens_limit?, notes?}` → 201 `{api_key, key, quota, quotas}` (api_key chỉ trả ở đây) |
+| GET | `/keys/{id}` | chi tiết key + usage + `quota`/`quotas` + rate_limit + recent requests + limits |
+| PATCH | `/keys/{id}` | sửa `name`, `expires_at`, `rate_limit_rpm`, `monthly_char_limit`, `monthly_asr_seconds_limit`, `monthly_llm_tokens_limit`, `notes` |
 | POST | `/keys/{id}/revoke` | body tùy chọn `{reason}` → thu hồi ngay (cookie user của key mất hiệu lực) |
 | POST | `/keys/{id}/rotate` | tạo secret mới cho cùng key (key cũ mất hiệu lực, session cũ bị đá) → trả `api_key` mới |
-| GET | `/requests?status=&mode=&format=&source=&key_id=&q=&days=&limit=&offset=` | tất cả request |
+| GET | `/requests?service=&status=&mode=&format=&source=&key_id=&q=&days=&limit=&offset=` | tất cả request |
 | GET | `/requests/{id}` | chi tiết request (gồm `text`, `instruct`, timings, ip, agent) |
 | GET | `/requests/{id}/audio?download=true` | audio đã lưu |
 | GET | `/voices/status` | trạng thái catalog + sync runs gần đây |
 | POST | `/voices/sync` | kích hoạt sync catalog ngay (lỗi → 502 `voices_sync_failed`) |
 | GET | `/audit?action=&limit=&offset=` | audit log (actor, action, target, detail, ip, request id) |
-| GET | `/system` | thông tin engine, storage, cấu hình, limits (không lộ secret) |
+| GET | `/system` | thông tin engine, storage, cấu hình, limits, `runtime_config` (không lộ secret) |
+| GET | `/runtime-config` | cấu hình hiện tại + danh sách `llm_presets` / `asr_presets` |
+| PUT | `/runtime-config` | cập nhật `{llm_mode, llm_model, llm_external_base_url, asr_model, llm_gpu_utilization, asr_gpu_utilization, default_num_step, deploy?}`; `llm_mode='external'` áp dụng tức thì, `deploy=true` gọi GitHub Actions `workflow_dispatch` tạo lại `mojo-asr`/`mojo-llm` (cần `MOJO_DEPLOY_GITHUB_TOKEN`; thiếu → 409 `deploy_not_configured`) |
 | POST | `/engine/reload` | reload engine — chỉ khi engine không ready; đang ready → 409 `engine_reload_not_allowed` |
 | POST | `/playground/tts` | test TTS bằng session admin (source `playground`, không trừ quota key) |
 
@@ -525,7 +619,9 @@ sàng và key còn hiệu lực; nếu `/readyz` trả 503, chờ và retry vớ
 2. **Giữ 1 giọng cho cả nội dung dài** để nhất quán; tạo lại từng đoạn với cùng `voice_id`.
 3. **Chia text dài** ≤ `MOJO_MAX_TEXT_CHARS`; mỗi đoạn dùng một `Idempotency-Key` riêng ổn định.
 4. **Xử lý 429 đúng cách**: đọc `Retry-After` (giây) cho cả `rate_limit_exceeded` và
-   `quota_exceeded`; không spam retry.
+   `quota_exceeded`, kiểm tra `X-Mojo-Quota-*` của đúng dịch vụ (ký tự / giây / token); không spam retry.
+4b. **Hội thoại robot**: dùng `POST /v1/tts/stream` (NDJSON hoặc SSE) để phát audio từng câu,
+   giữ TTFA thấp; đặt `options.num_step` 16..24 nếu cần nhanh hơn (admin cũng có thể đặt mặc định).
 5. **Kiểm tra Content-Type** thay vì đoán định dạng; lưu file theo đuôi tương ứng
    (`mp3`, `wav`, `flac`, `opus`→`.ogg`, `aac`, `pcm`).
 6. **Không gửi `scene`/`instructions` vào `/v1/tts`** (bị 422 vì extra=forbid); dùng
@@ -548,7 +644,8 @@ sàng và key còn hiệu lực; nếu `/readyz` trả 503, chờ và retry vớ
 | `400 engine_rejected_request` | `instruct` không đúng từ khóa; xem message để biết token bị từ chối. |
 | `422 invalid_request` | Đọc `error.param`; `/v1/tts` không nhận trường lạ. |
 | `429 rate_limit_exceeded` | Giảm tần suất, chờ `Retry-After`, hoặc xin tăng `rate_limit_rpm`. |
-| `429 quota_exceeded` | Kiểm tra `GET /v1/me` → `quota`; chờ kỳ mới hoặc xin tăng hạn mức. |
+| `429 quota_exceeded` | Kiểm tra `GET /v1/me` → `quotas.{tts,asr,llm}`; chờ kỳ mới hoặc nhờ admin tăng đúng hạn mức dịch vụ đang gọi. |
+| `503 asr_unavailable` / `llm_unavailable` | Kiểm tra `mojo-asr`/`mojo-llm` trên admin → System; có thể admin vừa đổi model, chờ deploy xong rồi thử lại. |
 | `503 engine_unavailable` / `504 engine_timeout` | `GET /readyz`; chờ model load xong; giảm text/`num_step`; thử lại có `Idempotency-Key`. |
 | `409 idempotency_conflict` | Đang dùng lại key cho payload khác; sinh key mới. |
 | `409 idempotency_in_progress` | Chờ 1s và retry cùng key. |
@@ -562,8 +659,12 @@ sàng và key còn hiệu lực; nếu `/readyz` trả 503, chờ và retry vớ
   thời sẽ xếp hàng, `X-Mojo-Queue-Ms` phản ánh thời gian chờ. Rate limit mặc định 60 RPM/key
   nhưng thời gian phản hồi thực tế phụ thuộc độ dài text và tốc độ máy.
 - Clone lần đầu với một `voice_id` sẽ tải sample (cache đĩa), và nếu thiếu transcript thì
-  transcribe bằng ASR; prompt đã mã hoá được cache đĩa để lần sau nhanh hơn
-  (`prompt_cache_hit=true` trong request detail).
+  transcribe bằng ASR nội bộ (`mojo-asr`); prompt đã mã hoá được cache đĩa để lần sau nhanh hơn
+  (`prompt_cache_hit=true` trong request detail). Trong production, `MOJO_PREWARM_VOICE_IDS`
+  prebuild sẵn prompt lúc khởi động để xoá độ trễ lạnh.
+- Ba dịch vụ chạy trên cùng GPU: `mojo-tts` (OmniVoice, Whisper nội bộ tắt), `mojo-asr`
+  (Cohere Transcribe 2.0, cổng 8002), `mojo-llm` (vLLM Qwen3, cổng 8000). Admin đổi model
+  local qua GitHub Actions `workflow_dispatch`, không làm gián đoạn `mojo-tts`.
 - Audio đầu ra được lưu trong `data/audio/` để tải lại qua API trong thời hạn retention
   (mặc định 14 ngày; `MOJO_AUDIO_RETENTION_DAYS=0` giữ vô hạn). Metadata request vẫn còn sau
   khi file audio bị dọn (`has_audio=false`, `audio_not_available`).

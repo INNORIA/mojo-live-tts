@@ -24,7 +24,8 @@ async def test_models_endpoint(client: httpx.AsyncClient) -> None:
     assert m["modes"] == ["auto", "design", "clone"]
     assert set(m["response_formats"]) == {"mp3", "wav", "flac", "opus", "aac", "pcm"}
     assert m["capabilities"]["tts"] is True
-    assert m["capabilities"]["streaming"] is False
+    assert m["capabilities"]["streaming"] is True
+    assert m["capabilities"]["streaming_endpoint"] == "/v1/tts/stream"
     assert m["capabilities"]["openai_compatible"] == "/v1/audio/speech"
 
     for name in ("mojo-tts-1", "mojo-tts", "OMNIVOICE", "tts-1", "tts-1-hd"):

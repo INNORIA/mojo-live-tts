@@ -108,10 +108,15 @@ class CatalogMock:
         self.etag = CATALOG_ETAG
         self.requests: list[tuple[str, dict[str, str]]] = []
         self.catalog = make_catalog()
+        self.extra_handler: Optional[Callable[[httpx.Request], Optional[httpx.Response]]] = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         url = str(request.url)
         self.requests.append((url, dict(request.headers)))
+        if self.extra_handler is not None:
+            extra = self.extra_handler(request)
+            if extra is not None:
+                return extra
         if url == VOICES_URL:
             if self.fail_catalog:
                 return httpx.Response(500, text="boom")
@@ -162,10 +167,12 @@ async def run_app(
     tmp_path: Path,
     *,
     sync_catalog: bool = True,
+    extra_handler: Optional[Callable[[httpx.Request], Optional[httpx.Response]]] = None,
     **overrides: Any,
 ) -> AsyncIterator[tuple[Any, CatalogMock]]:
     """Start the app with lifespan; optionally sync the mock catalog first."""
     mock = CatalogMock()
+    mock.extra_handler = extra_handler
     settings = make_settings(tmp_path, **overrides)
     application = create_app(settings, httpx_transport=httpx.MockTransport(mock))
     async with application.router.lifespan_context(application):

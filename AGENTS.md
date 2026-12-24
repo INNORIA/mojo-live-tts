@@ -1,6 +1,7 @@
-# AGENTS.md — Mojo TTS
+# AGENTS.md — Mojo (TTS · ASR · LLM)
 
-Hướng dẫn dành cho AI Agent / lập trình viên tự động làm việc với dịch vụ **Mojo TTS**.
+Hướng dẫn dành cho AI Agent / lập trình viên tự động làm việc với dịch vụ **Mojo** (TTS OmniVoice
+có streaming, ASR Cohere, LLM Qwen3).
 Bản đầy đủ (bảng lỗi chi tiết, ví dụ, best practices): `docs/AGENT_GUIDE.md` (trên server:
 `GET /agent-guide.md`; OpenAPI: `GET /openapi.json`; bản ngắn: `GET /llms.txt`).
 Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/thay đổi mã nguồn.
@@ -18,13 +19,20 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
 | Mục đích | Request |
 |---|---|
 | Tổng hợp (native, khuyến nghị) | `POST /v1/tts` JSON → bytes audio |
+| Streaming theo câu (robot, độ trễ thấp) | `POST /v1/tts/stream` JSON → NDJSON (default) hoặc SSE (`Accept: text/event-stream`) |
 | Tổng hợp (OpenAI SDK) | `POST /v1/audio/speech` JSON → bytes audio |
+| ASR (nhận diện giọng nói) | `POST /v1/audio/transcriptions` multipart `file` → JSON/text (tính **giây audio**) |
+| LLM (chat, JSON/SSE) | `POST /v1/chat/completions` JSON → JSON hoặc SSE (tính **input+output token**) |
 | Tìm giọng | `GET /v1/voices?language=vi&cloneable=true&gender=female&sort=popular&limit=20` |
 | Chi tiết giọng / nghe thử | `GET /v1/voices/{id}`, `GET /v1/voices/{id}/sample` |
 | Bộ lọc khả dụng | `GET /v1/voices/facets` |
-| Kiểm tra key + quota | `GET /v1/me` |
-| Usage | `GET /v1/usage/summary?days=14`, `GET /v1/usage/requests`, `GET /v1/usage/requests/{id}` |
+| Kiểm tra key + quota | `GET /v1/me` (`quota` = TTS, `quotas` = cả 3 dịch vụ) |
+| Usage | `GET /v1/usage/summary?days=14` (có `by_service`), `GET /v1/usage/requests?service=asr`, `GET /v1/usage/requests/{id}` |
 | Tải audio cũ | `GET /v1/usage/requests/{id}/audio` |
+
+Chưa có `/v1/agent/converse`: Robot Agent ghép luồng ASR → LLM → `/v1/tts/stream` theo câu.
+Một API key dùng cho cả 3 dịch vụ, nhưng **quota tháng tính riêng**: TTS = ký tự, ASR = giây
+audio, LLM = token; `429 quota_exceeded` kèm `X-Mojo-Quota-*` của dịch vụ tương ứng.
 
 ### Body `POST /v1/tts`
 
@@ -48,6 +56,10 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
   `400 engine_rejected_request`.
 - OpenAI `/v1/audio/speech`: `{input, voice, model?, response_format?, speed?, instructions?}`;
   `voice` = `auto` | `design` | `design:<instruct>` | `<voice_id>`; trường lạ bị bỏ qua.
+- `POST /v1/tts/stream` nhận cùng body, chia câu và phát `chunk` với `audio` = base64 PCM16
+  24 kHz mono: `{"type":"chunk","index":0,"text":"...","audio":"...","sample_rate":24000,
+  "duration_seconds":...}`, cuối là `{"type":"done",...}` hoặc `{"type":"error",...}`.
+  NDJSON mặc định; `Accept: text/event-stream` → SSE. Nối `audio` theo `index` để phát liền mạch.
 
 ### Chọn giọng clone
 
@@ -71,8 +83,9 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
   `X-Request-Id`. Log `code` + `request_id`, không chỉ status.
 - Retry được (có `Idempotency-Key`): lỗi mạng, `429` (theo `Retry-After`), `503`, `504`.
   Không retry: `400`, `401`, `403`, `404`, `422` — sửa request/key.
-- `429 rate_limit_exceeded` = vượt RPM; `429 quota_exceeded` = vượt ký tự/tháng (xem
-  `X-Mojo-Quota-*`, `X-Mojo-Quota-Reset`). Cả hai đều có `Retry-After` giây.
+- `429 rate_limit_exceeded` = vượt RPM; `429 quota_exceeded` = vượt hạn mức tháng của **dịch vụ
+  đang gọi** (TTS ký tự / ASR giây / LLM token; xem `X-Mojo-Quota-*`, `X-Mojo-Quota-Reset`).
+  Cả hai đều có `Retry-After` giây.
 - `409 idempotency_conflict` = cùng `Idempotency-Key` khác payload; `409 idempotency_in_progress`
   = chờ 1s rồi retry cùng key; `409 idempotency_result_unavailable` = audio cũ đã hết retention.
 - Gửi `Idempotency-Key: <ổn định, ≤200 ký tự>` cho mỗi nội dung; retry cùng key + cùng payload
@@ -80,7 +93,8 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
 - Các mã khác: `unauthenticated`, `invalid_api_key`, `key_revoked`, `key_expired`,
   `model_not_found`, `voice_not_found`, `voice_not_cloneable`, `engine_rejected_request`,
   `text_too_long`, `missing_instructions`, `engine_unavailable` (503),
-  `engine_timeout` (504), `sample_unavailable` (502).
+  `engine_timeout` (504), `sample_unavailable` (502), `asr_unavailable`/`llm_unavailable` (503),
+  `asr_failed`/`llm_failed` (400), `empty_audio` (400), `payload_too_large` (413).
 
 ### Ví dụ tối thiểu
 
@@ -92,6 +106,18 @@ curl -s -X POST "$BASE_URL/v1/tts" \
   -H "Idempotency-Key: job-0001" \
   -d '{"text":"Xin chào, đây là Mojo TTS.","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484","language":"vi","response_format":"mp3"}' \
   -o out.mp3 -D out.headers
+
+# Streaming audio theo câu (NDJSON)
+curl -N -X POST "$BASE_URL/v1/tts/stream" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -d '{"text":"Chào bạn. Hôm nay thời tiết thế nào?","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484"}'
+
+# ASR & LLM (dùng chung key, quota riêng)
+curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
+  -H "Authorization: Bearer $MOJO_KEY" -F "file=@audio.wav" -F "language=vi"
+curl -s -X POST "$BASE_URL/v1/chat/completions" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -d '{"messages":[{"role":"user","content":"Xin chào"}]}'
 ```
 
 ## 2. Phát triển repo này (khi là coding agent)
@@ -101,7 +127,8 @@ curl -s -X POST "$BASE_URL/v1/tts" \
   (fork `INNORIA/Mj-OmniVoice`, nhánh `mojo/main`), import qua `omnivoice.serving`.
 - Đặc tả là hợp đồng: `docs/SPEC.md`. Mọi thay đổi hành vi API phải cập nhật đặc tả + test +
   `docs/AGENT_GUIDE.md`/`AGENTS.md`/`llms.txt` nếu ảnh hưởng Agent.
-- Chạy test (không cần GPU/model): `python3 -m pytest tests/ -q` (67 test, engine `fake`).
+- Chạy test (không cần GPU/model): `python3 -m pytest tests/ -q` (79 test, engine `fake`);
+  serving fork: `PYTHONPATH=engine python3 -m pytest engine/tests/test_serving.py -q` (10 test).
   Test dùng fixture trong `tests/conftest.py` (`app`, `client`, `services`, `mock`).
 - Cấu hình qua `MOJO_*` trong `app/config.py`; thêm biến mới phải cập nhật `.env.example`,
   `README.md`, `docs/DEPLOYMENT.md` và test nếu liên quan.
@@ -110,8 +137,11 @@ curl -s -X POST "$BASE_URL/v1/tts" \
 - Xác thực: admin/user dùng cookie HMAC + CSRF (`app/security.py`, `app/deps.py`); API dùng
   `require_bearer`. Request ghi của admin/user phải dùng dependency `require_*_write` để kiểm
   tra CSRF. Mọi thao tác ghi admin gọi `write_audit`.
-- TTS: mọi đường vào (API, user studio, playground) đi qua `TTSService.execute` với `TTSJob`
-  từ `build_native_job`/`build_openai_job`; không gọi engine trực tiếp trong router.
+- TTS: mọi đường vào (API, user studio, playground) đi qua `TTSService.execute` (hoặc
+  `prepare_stream`/`stream_frames` cho `/v1/tts/stream`) với `TTSJob` từ
+  `build_native_job`/`build_openai_job`; không gọi engine trực tiếp trong router.
+- ASR/LLM: mọi request đi qua `UnitService` (`app/units.py`) để dùng chung rate limit, kiểm tra
+  quota riêng theo dịch vụ và ghi `tts_requests.service`/`usage_value`; không proxy trực tiếp.
 - Dữ liệu: thời gian lưu UTC naive (`app/timeutil.py`); audio lưu dưới
   `settings.audio_dir/YYYY/MM/<request_id>.<ext>`; không trả đường dẫn nội bộ ra client.
 - Frontend: gọi API qua helper `window.Mojo` (`static/common.js`); CSRF lấy từ `/me`; giữ

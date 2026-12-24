@@ -26,6 +26,8 @@ class Services:
     limiter: SlidingWindowLimiter
     login_limiter: LoginLimiter
     tts: Any
+    units: Any
     signer: SessionSigner
     metrics: Metrics
     started_at: datetime
+    runtime_config: dict[str, Any] | None = None

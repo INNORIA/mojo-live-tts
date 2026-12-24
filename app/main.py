@@ -35,6 +35,8 @@ from app.deps import get_services
 from app.engine import EngineManager
 from app.errors import APIError, error_payload, install_error_handlers
 from app.metrics import Metrics
+from app.prewarm import prewarm_voices
+from app.runtimeconfig import apply_config, load_config
 from app.routers import admin as admin_router
 from app.routers import public as public_router
 from app.routers import user as user_router
@@ -49,6 +51,7 @@ from app.security import (
 from app.services import Services
 from app.timeutil import iso_utc, utcnow
 from app.tts import TTSService, resolve_audio_path
+from app.units import UnitService
 from app.voices import VoiceCatalog, VoiceSyncError
 
 logger = logging.getLogger("mojo.main")
@@ -191,7 +194,12 @@ class RequestContextMiddleware:
         state["request_id"] = request_id
 
         # --- Body-size guard -------------------------------------------
-        limit = int(self.settings.max_body_bytes)
+        # ASR uploads are multipart audio and get their own (larger) limit.
+        limit = (
+            int(self.settings.asr_max_file_bytes)
+            if scope["path"] == "/v1/audio/transcriptions"
+            else int(self.settings.max_body_bytes)
+        )
         content_length = request.headers.get("content-length")
         declared: Optional[int] = None
         if content_length is not None:
@@ -430,6 +438,7 @@ def _make_lifespan(httpx_transport: Optional[httpx.AsyncBaseTransport]):
 
         db = Database(settings.sqlalchemy_url)
         await db.create_all()
+        saved_runtime = await load_config(db)
 
         client_kwargs: dict[str, Any] = {
             "follow_redirects": True,
@@ -459,10 +468,13 @@ def _make_lifespan(httpx_transport: Optional[httpx.AsyncBaseTransport]):
             limiter=limiter,
             login_limiter=login_limiter,
             tts=tts,
+            units=None,
             signer=signer,
             metrics=metrics,
             started_at=utcnow(),
         )
+        services.units = UnitService(services)
+        apply_config(services, saved_runtime)
         app.state.services = services
         app.state.tasks = []
 
@@ -476,9 +488,17 @@ def _make_lifespan(httpx_transport: Optional[httpx.AsyncBaseTransport]):
                         logger.info("Seeded %d voices from raw cache", imported)
             except Exception:  # pragma: no cover - defensive
                 logger.exception("Could not import cached voices")
+            if settings.voice_sync_on_startup:
+                await _voice_sync_once(services, triggered_by="startup")
+            try:
+                await prewarm_voices(services)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # pragma: no cover - defensive
+                logger.exception("Unexpected prewarm error")
             if not settings.voice_sync_on_startup:
                 return
-            await _catalog_sync_loop(services, initial=True)
+            await _catalog_sync_loop(services, initial=False)
 
         tasks.append(
             asyncio.create_task(

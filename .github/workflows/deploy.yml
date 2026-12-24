@@ -4,6 +4,37 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      deploy_units:
+        description: "Chỉ tạo lại mojo-llm / mojo-asr (không build lại image TTS)"
+        type: boolean
+        required: false
+        default: false
+      llm_model:
+        description: "HF model ID cho mojo-llm"
+        type: string
+        required: false
+        default: "Qwen/Qwen3-14B-AWQ"
+      asr_model:
+        description: "HF model ID cho mojo-asr"
+        type: string
+        required: false
+        default: "CohereLabs/cohere-transcribe-2.0-vllm"
+      llm_gpu_utilization:
+        description: "GPU memory utilization cho mojo-llm"
+        type: string
+        required: false
+        default: "0.55"
+      asr_gpu_utilization:
+        description: "GPU memory utilization cho mojo-asr"
+        type: string
+        required: false
+        default: "0.16"
+      requested_by:
+        description: "Người yêu cầu (audit)"
+        type: string
+        required: false
+        default: "admin"
 
 concurrency:
   group: deploy-production
@@ -18,6 +49,7 @@ env:
 
 jobs:
   build-and-push:
+    if: ${{ inputs.deploy_units != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -63,6 +95,7 @@ jobs:
 
   deploy:
     needs: build-and-push
+    if: ${{ inputs.deploy_units != true }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: production
@@ -98,7 +131,6 @@ jobs:
         env:
           DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
           DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
-          IMAGE_TAG: sha-${{ github.sha }}
         run: |
           SHORT_TAG="sha-${GITHUB_SHA::12}"
           ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
@@ -129,5 +161,90 @@ jobs:
           echo "Service did not become ready in time" >&2
           docker compose -f docker-compose.yml ps >&2 || true
           docker compose -f docker-compose.yml logs --tail 120 >&2 || true
+          exit 1
+          REMOTE
+
+  deploy-units:
+    if: ${{ inputs.deploy_units == true }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Configure SSH
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          if [ -z "$DEPLOY_SSH_KEY" ] || [ -z "$DEPLOY_HOST" ] || [ -z "$DEPLOY_USER" ]; then
+            echo "Thiếu secret DEPLOY_SSH_KEY / DEPLOY_HOST / DEPLOY_USER" >&2
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          printf '%s\n' "$DEPLOY_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -H "$DEPLOY_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Upload compose file
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+        run: |
+          scp -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
+            deploy/docker-compose.prod.yml \
+            "$DEPLOY_USER@$DEPLOY_HOST:/opt/mojo-live-tts/docker-compose.yml"
+
+      - name: Recreate ASR / LLM units and verify health
+        env:
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          LLM_MODEL: ${{ inputs.llm_model }}
+          ASR_MODEL: ${{ inputs.asr_model }}
+          LLM_UTIL: ${{ inputs.llm_gpu_utilization }}
+          ASR_UTIL: ${{ inputs.asr_gpu_utilization }}
+          REQUESTED_BY: ${{ inputs.requested_by }}
+        run: |
+          ssh -i ~/.ssh/deploy_key -o StrictHostKeyChecking=yes \
+            "$DEPLOY_USER@$DEPLOY_HOST" \
+            "bash -s -- '$LLM_MODEL' '$ASR_MODEL' '$LLM_UTIL' '$ASR_UTIL' '$REQUESTED_BY'" <<'REMOTE'
+          set -euo pipefail
+          LLM_MODEL="$1"; ASR_MODEL="$2"; LLM_UTIL="$3"; ASR_UTIL="$4"; ACTOR="$5"
+          cd /opt/mojo-live-tts
+          cp -f .env .env.bak 2>/dev/null || true
+          python3 - "$LLM_MODEL" "$ASR_MODEL" "$LLM_UTIL" "$ASR_UTIL" <<'PY'
+          import pathlib, sys
+          path = pathlib.Path(".env")
+          values = {
+              "MOJO_LLM_MODEL": sys.argv[1],
+              "MOJO_ASR_MODEL": sys.argv[2],
+              "MOJO_LLM_GPU_UTIL": sys.argv[3],
+              "MOJO_ASR_GPU_UTIL": sys.argv[4],
+          }
+          lines = [ln for ln in path.read_text().splitlines()
+                   if not any(ln.startswith(k + "=") for k in values)]
+          lines += [f"{k}={v}" for k, v in values.items()]
+          path.write_text("\n".join(lines) + "\n")
+          path.chmod(0o600)
+          PY
+          docker compose -f docker-compose.yml pull mojo-asr mojo-llm
+          docker compose -f docker-compose.yml up -d --no-deps --force-recreate mojo-asr mojo-llm
+          echo "Requested by $ACTOR — waiting for /health on both units..."
+          for i in $(seq 1 120); do
+            asr_ok=$(docker compose -f docker-compose.yml exec -T mojo-asr \
+              python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=3)" 2>/dev/null && echo ok || true)
+            llm_ok=$(docker compose -f docker-compose.yml exec -T mojo-llm \
+              python3 -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" 2>/dev/null && echo ok || true)
+            if [ "$asr_ok" = "ok" ] && [ "$llm_ok" = "ok" ]; then
+              echo "ASR and LLM are healthy (attempt $i)"
+              docker compose -f docker-compose.yml ps
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "ASR/LLM did not become healthy in time" >&2
+          docker compose -f docker-compose.yml logs --tail 100 mojo-asr mojo-llm >&2 || true
           exit 1
           REMOTE

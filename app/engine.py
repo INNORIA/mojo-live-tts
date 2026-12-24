@@ -6,7 +6,9 @@ import asyncio
 import hashlib
 import logging
 import math
+import re
 import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -41,6 +43,8 @@ class FakeSynthesisResult:
     prompt_cache_hit: bool = False
     prompt_cache_used: bool = False
     timings_ms: dict[str, float] | None = None
+    index: int = 0
+    text: str = ""
 
     @property
     def duration_seconds(self) -> float:
@@ -54,6 +58,19 @@ class FakeEngine:
         self.delay_ms = max(0, int(delay_ms))
         self.sample_rate = 24000
         self._prompts: set[str] = set()
+
+    def prewarm_prompt(
+        self,
+        *,
+        prompt_cache_key: str,
+        ref_audio_path: str,
+        ref_text: Optional[str] = None,
+    ) -> bool:
+        """Mirror ``ServingEngine.prewarm_prompt`` for fake-engine tests."""
+        if prompt_cache_key in self._prompts:
+            return False
+        self._prompts.add(prompt_cache_key)
+        return True
 
     def describe(self) -> dict[str, Any]:
         return {
@@ -146,6 +163,60 @@ class FakeEngine:
             prompt_cache_used=used,
             timings_ms={"prompt_ms": round(elapsed * 0.05, 3), "generate_ms": round(elapsed * 0.95, 3)},
         )
+
+    def synthesize_stream(
+        self,
+        text: str,
+        *,
+        language: Optional[str] = None,
+        instruct: Optional[str] = None,
+        prompt_cache_key: Optional[str] = None,
+        ref_audio_path: Optional[str] = None,
+        ref_text: Optional[str] = None,
+        speed: Optional[float] = None,
+        duration: Optional[float] = None,
+        options: Optional[dict[str, Any]] = None,
+        max_chunk_chars: int = 120,
+        min_chunk_chars: int = 8,
+    ):
+        """Yield deterministic per-sentence chunks for streaming tests."""
+        from dataclasses import replace
+
+        text = (text or "").strip()
+        if not text:
+            raise ValueError("text must not be empty")
+        pieces = [p.strip() for p in re.split(r"(?<=[.!?。！？\n])\s*", text) if p.strip()]
+        chunks: list[str] = []
+        for piece in pieces:
+            while len(piece) > max(40, max_chunk_chars):
+                cut = piece.rfind(", ", 0, max(40, max_chunk_chars))
+                if cut < max_chunk_chars // 2:
+                    cut = piece.rfind(" ", 0, max(40, max_chunk_chars))
+                if cut < max_chunk_chars // 2:
+                    break
+                chunks.append(piece[: cut + 1].strip())
+                piece = piece[cut + 1 :].strip()
+            if piece:
+                chunks.append(piece)
+        total_chars = max(1, sum(len(c) for c in chunks))
+        for index, piece in enumerate(chunks):
+            chunk_duration = (
+                max(0.2, float(duration) * len(piece) / total_chars)
+                if duration is not None
+                else None
+            )
+            res = self.synthesize(
+                piece,
+                language=language,
+                instruct=instruct,
+                prompt_cache_key=prompt_cache_key,
+                ref_audio_path=ref_audio_path,
+                ref_text=ref_text,
+                speed=speed,
+                duration=chunk_duration,
+                options=options,
+            )
+            yield replace(res, index=index, text=piece)
 
 
 def _ensure_fork_importable() -> None:
@@ -358,6 +429,103 @@ class EngineManager:
         queue_ms = round(max(0.0, (worker_start - wait_started) * 1000.0), 2)
         processing_ms = round(max(0.0, (worker_end - worker_start) * 1000.0), 2)
         return result, queue_ms, processing_ms
+
+    async def synthesize_stream(
+        self,
+        *,
+        text: str,
+        language: Optional[str] = None,
+        instruct: Optional[str] = None,
+        prompt_cache_key: Optional[str] = None,
+        ref_audio_path: Optional[str] = None,
+        ref_text: Optional[str] = None,
+        speed: Optional[float] = None,
+        duration: Optional[float] = None,
+        options: Optional[dict[str, Any]] = None,
+    ):
+        """Yield ``(chunk, queue_ms, processing_ms)`` as each sentence is ready.
+
+        The synchronous generator runs on the single inference worker; chunks are
+        pushed to an asyncio queue from that thread so the HTTP response can
+        start streaming before the last sentence is synthesized.
+        """
+        wait_started = time.monotonic()
+        total_timeout = float(self.settings.tts_queue_timeout_seconds)
+        await self._wait_ready(total_timeout)
+        if not self.ready:
+            raise EngineUnavailableError(self.error or "engine is not ready")
+        engine = self.engine
+        if not hasattr(engine, "synthesize_stream"):
+            result, queue_ms, processing_ms = await self.synthesize(
+                text=text,
+                language=language,
+                instruct=instruct,
+                prompt_cache_key=prompt_cache_key,
+                ref_audio_path=ref_audio_path,
+                ref_text=ref_text,
+                speed=speed,
+                duration=duration,
+                options=options,
+            )
+            yield result, queue_ms, processing_ms
+            return
+
+        loop = asyncio.get_running_loop()
+        out: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
+        stop = threading.Event()
+
+        def _emit(kind: str, payload: Any) -> None:
+            loop.call_soon_threadsafe(out.put_nowait, (kind, payload))
+
+        def _work() -> None:
+            worker_start = time.monotonic()
+            try:
+                gen = engine.synthesize_stream(
+                    text,
+                    language=language,
+                    instruct=instruct,
+                    prompt_cache_key=prompt_cache_key,
+                    ref_audio_path=ref_audio_path,
+                    ref_text=ref_text,
+                    speed=speed,
+                    duration=duration,
+                    options=options,
+                )
+                for chunk in gen:
+                    if stop.is_set():
+                        break
+                    _emit("chunk", (chunk, worker_start))
+                if not stop.is_set():
+                    _emit("done", None)
+            except Exception as exc:
+                if not stop.is_set():
+                    _emit("error", exc)
+            finally:
+                _emit("end", None)
+
+        self._inflight += 1
+        try:
+            loop.run_in_executor(self._get_executor(), _work)
+            while True:
+                remaining = total_timeout - (time.monotonic() - wait_started)
+                if remaining <= 0:
+                    raise EngineTimeoutError("engine queue timeout while streaming")
+                try:
+                    kind, payload = await asyncio.wait_for(out.get(), timeout=remaining)
+                except asyncio.TimeoutError as exc:
+                    raise EngineTimeoutError("engine queue timeout while streaming") from exc
+                if kind == "chunk":
+                    chunk, worker_start = payload
+                    queue_ms = round(max(0.0, (worker_start - wait_started) * 1000.0), 2)
+                    processing_ms = round(max(0.0, (time.monotonic() - worker_start) * 1000.0), 2)
+                    yield chunk, queue_ms, processing_ms
+                elif kind == "error":
+                    raise payload
+                elif kind == "done" or kind == "end":
+                    break
+        finally:
+            stop.set()
+            self._inflight = max(0, self._inflight - 1)
 
     # ------------------------------------------------------------------
     # Introspection

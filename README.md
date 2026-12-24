@@ -1,8 +1,10 @@
-# Mojo TTS
+# Mojo AI (Mojo TTS · ASR · LLM)
 
-Dịch vụ **text-to-speech đa ngôn ngữ** tự vận hành trên engine **OmniVoice**, có API chuẩn
-(`/v1`), endpoint tương thích OpenAI, web admin quản trị API key & theo dõi usage, và web
-studio cho người dùng cuối chỉ cần nhập API key được cấp.
+Nền tảng hội thoại robot độ trễ thấp, tự vận hành trên một GPU: **TTS OmniVoice** (có streaming
+audio theo từng câu), **ASR Cohere Transcribe 2.0** và **LLM Qwen3 AWQ** (hoặc LLM ngoài
+OpenAI-compatible), dùng chung một API key, một bảng usage và ba hạn mức tháng riêng biệt.
+Có web admin quản trị key/model & giám sát, và web studio cho người dùng cuối chỉ cần nhập API
+key được cấp. Các endpoint v1 giữ tương thích ngược với bản Mojo TTS trước đây.
 
 - Engine: fork [`INNORIA/Mj-OmniVoice`](https://github.com/INNORIA/Mj-OmniVoice) (từ
   [`k2-fsa/OmniVoice`](https://github.com/k2-fsa/OmniVoice)), tích hợp qua submodule `engine/`.
@@ -11,9 +13,13 @@ studio cho người dùng cuối chỉ cần nhập API key được cấp.
 - 3 chế độ tạo giọng: `auto` (giọng tự động), `design` (mô tả giọng bằng `instruct`),
   `clone` (theo `voice_id` trong catalog).
 - Định dạng đầu ra: `mp3` (mặc định), `wav`, `flac`, `opus`, `aac`, `pcm` 24 kHz mono.
+- Ba đơn vị dịch vụ tính quota riêng: **TTS** = ký tự văn bản, **ASR** = giây audio, **LLM** =
+  input + output token. Một API key `mjk_...` dùng cho cả ba, có rate limit chung, idempotency
+  và audit log.
 - Bảo mật: admin đăng nhập user/password (cookie ký HMAC + CSRF); API key `mjk_...` chỉ hiển thị
-  một lần, DB lưu SHA-256; user web đăng nhập bằng API key; có rate limit, quota ký tự theo
-  tháng, idempotency, audit log.
+  một lần, DB lưu SHA-256; user web đăng nhập bằng API key.
+- Admin đổi model ASR/LLM, GPU utilization, số bước TTS mặc định và chế độ LLM ngoài ngay trên
+  giao diện **Hệ thống & Engine**; model local được áp dụng qua GitHub Actions `workflow_dispatch`.
 - Tài liệu cho Agent: [`AGENTS.md`](AGENTS.md), [`llms.txt`](llms.txt),
   [`docs/AGENT_GUIDE.md`](docs/AGENT_GUIDE.md), OpenAPI `/openapi.json`, Swagger UI `/docs`,
   và các route tiện dụng `/agent-guide.md`, `/AGENTS.md`, `/llms.txt` trên server.
@@ -25,12 +31,12 @@ studio cho người dùng cuối chỉ cần nhập API key được cấp.
 
 | Khu vực | Nội dung |
 |---|---|
-| API `/v1` | models, voices (search/facets/detail/sample), `POST /v1/tts`, `POST /v1/audio/speech` (OpenAI compatible), `GET /v1/me`, usage summary/requests/audio |
-| Admin web `/admin` | Dashboard KPI (request, ký tự, thời lượng audio, tỉ lệ thành công, latency), biểu đồ theo ngày, top giọng/key, lỗi gần đây, quản lý API key (tạo/sửa/thu hồi/rotate), request & tải audio, catalog giọng + sync, audit log, trạng thái hệ thống/engine, playground TTS |
+| API `/v1` | models, voices (search/facets/detail/sample), `POST /v1/tts`, `POST /v1/tts/stream` (NDJSON/SSE), `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` (ASR), `POST /v1/chat/completions` (LLM, JSON/SSE), `GET /v1/me`, usage summary/requests/audio |
+| Admin web `/admin` | Dashboard KPI theo cả 3 dịch vụ (request, ký tự, giây ASR, token LLM, tỉ lệ thành công, latency), biểu đồ theo ngày, top giọng/key, lỗi gần đây, quản lý API key & hạn mức riêng từng dịch vụ, cấu hình ASR/LLM/số bước TTS + triển khai model, request & tải audio, catalog giọng + sync, audit log, playground TTS |
 | User web `/` | Đăng nhập bằng API key, studio tạo giọng (auto/design/clone), nghe/tải audio, xem quota, rate limit, lịch sử request của chính key |
-| Vận hành | `/healthz`, `/readyz`, `/metrics` (Prometheus, token bảo vệ), log JSON tùy chọn, dọn audio quá hạn, đồng bộ catalog định kỳ, Dockerfile + compose |
-| Kiểm thử | pytest với engine `fake` (không cần GPU): 67 test cho auth, key lifecycle, TTS, OpenAI compat, quota, rate limit, idempotency, voices, admin, user, vận hành |
-| CI/CD | GitHub Actions: `CI` chạy pytest mỗi push/PR; `Deploy to production` build image CUDA + OmniVoice, push GHCR, SSH deploy và chờ `/readyz` |
+| Vận hành | `/healthz`, `/readyz`, `/metrics` (Prometheus, token bảo vệ), log JSON tùy chọn, dọn audio quá hạn, đồng bộ catalog định kỳ, Dockerfile + unified compose (TTS + ASR + LLM trên cùng GPU) |
+| Kiểm thử | pytest với engine `fake` (không cần GPU): 79 test cho auth, key lifecycle, TTS, streaming, ASR/LLM metering, runtime config, quota, rate limit, idempotency, voices, admin, user, vận hành |
+| CI/CD | GitHub Actions: `CI` chạy pytest mỗi push/PR; `Deploy to production` build image CUDA + OmniVoice, push GHCR, SSH deploy và chờ `/readyz`; `workflow_dispatch` với `deploy_units=true` tạo lại riêng `mojo-asr`/`mojo-llm` khi đổi model |
 
 ## 2. Cài đặt nhanh
 
@@ -70,9 +76,11 @@ pip install -e ./engine
 MOJO_ENGINE=omnivoice MOJO_OMNIVOICE_DEVICE=mps MOJO_OMNIVOICE_ENABLE_ASR=false ./scripts/dev.sh
 ```
 
-ASR (Whisper) dùng để tự transcribe các giọng catalog thiếu `sample.text`; khi tắt ASR, chỉ
-clone được giọng có sẵn transcript (1.229 giọng `vieneu`). Bật lại bằng
-`MOJO_OMNIVOICE_ENABLE_ASR=1` (mặc định) để dùng toàn bộ 2.689 giọng.
+ASR Whisper bên trong engine mặc định tắt (`MOJO_OMNIVOICE_ENABLE_ASR=0`) để tiết kiệm VRAM;
+khi cần transcript cho giọng catalog thiếu `sample.text`, dịch vụ dùng internal Cohere ASR
+(`MOJO_ASR_BASE_URL`). Có thể bật lại Whisper bằng `MOJO_OMNIVOICE_ENABLE_ASR=1` (tốn thêm
+VRAM). Trong production, khởi động tự prewarm `VoiceClonePrompt` cho các giọng liệt kê ở
+`MOJO_PREWARM_VOICE_IDS` để xoá độ trễ lạnh (~0,5–1 s) của lần dùng đầu tiên.
 
 Kiểm tra nhanh:
 
@@ -84,8 +92,8 @@ curl -s http://127.0.0.1:8000/readyz
 ### Quy trình dùng cơ bản
 
 1. Vào `/admin`, đăng nhập bằng `MOJO_ADMIN_USERNAME` / `MOJO_ADMIN_PASSWORD`.
-2. Mục **API keys** → tạo key (đặt tên, hạn dùng, rate limit RPM, quota ký tự/tháng) → copy
-   `api_key` (`mjk_...`) ngay vì chỉ hiển thị một lần.
+2. Mục **API keys** → tạo key (đặt tên, hạn dùng, rate limit RPM, hạn mức tháng riêng cho
+   TTS ký tự / ASR giây / LLM token) → copy `api_key` (`mjk_...`) ngay vì chỉ hiển thị một lần.
 3. Gọi API:
 
 ```bash
@@ -112,9 +120,10 @@ Danh sách đầy đủ có chú thích trong [`.env.example`](.env.example).
 | Cơ bản | `MOJO_ENV` (`development`/`production`), `MOJO_LOG_LEVEL`, `MOJO_LOG_JSON` |
 | Bảo mật | `MOJO_ADMIN_USERNAME`, `MOJO_ADMIN_PASSWORD` (bắt buộc, ≥ 8 ký tự), `MOJO_SECRET_KEY` (bắt buộc ở production, ≥ 32 ký tự), `MOJO_SESSION_TTL_HOURS`, `MOJO_COOKIE_SECURE`, `MOJO_TRUST_PROXY` |
 | Lưu trữ | `MOJO_DATA_DIR` (mặc định `./data`; SQLite `mojo.db`, audio, cache catalog, prompt cache), `MOJO_DATABASE_URL`, `MOJO_AUDIO_RETENTION_DAYS` (mặc định 14, `0` = giữ mãi), `MOJO_CLEANUP_INTERVAL_SECONDS` |
-| Engine | `MOJO_ENGINE` (`omnivoice`/`fake`), `MOJO_OMNIVOICE_MODEL`, `MOJO_OMNIVOICE_DEVICE` (`auto`/`cuda`/`mps`/`cpu`), `MOJO_OMNIVOICE_DTYPE`, `MOJO_OMNIVOICE_ENABLE_ASR`, `MOJO_OMNIVOICE_ASR_MODEL`, `MOJO_FAKE_ENGINE_DELAY_MS`, `MOJO_TTS_QUEUE_TIMEOUT_SECONDS`, `MOJO_FFMPEG_BIN` |
+| Engine | `MOJO_ENGINE` (`omnivoice`/`fake`), `MOJO_OMNIVOICE_MODEL`, `MOJO_OMNIVOICE_DEVICE` (`auto`/`cuda`/`mps`/`cpu`), `MOJO_OMNIVOICE_DTYPE`, `MOJO_OMNIVOICE_ENABLE_ASR` (mặc định `0`), `MOJO_OMNIVOICE_ASR_MODEL`, `MOJO_DEFAULT_NUM_STEP`, `MOJO_PREWARM_VOICE_IDS`, `MOJO_FAKE_ENGINE_DELAY_MS`, `MOJO_TTS_QUEUE_TIMEOUT_SECONDS`, `MOJO_FFMPEG_BIN` |
+| ASR / LLM | `MOJO_ASR_BASE_URL` (`http://mojo-asr:8002/v1`), `MOJO_ASR_MODEL` (`cohere`), `MOJO_ASR_MAX_FILE_BYTES`, `MOJO_LLM_BASE_URL` (`http://mojo-llm:8000/v1`), `MOJO_LLM_MODEL`, `MOJO_INTERNAL_AI_KEY`, `MOJO_AI_TIMEOUT_SECONDS`, `MOJO_DEPLOY_GITHUB_TOKEN`, `MOJO_DEPLOY_GITHUB_REPO`, `MOJO_DEPLOY_GITHUB_WORKFLOW` |
 | Catalog | `MOJO_VOICE_DATA_URL`, `MOJO_VOICE_SYNC_INTERVAL_SECONDS` (≥ 30, mặc định 21600), `MOJO_VOICE_SYNC_ON_STARTUP`, `MOJO_VOICE_FETCH_TIMEOUT_SECONDS` |
-| Giới hạn API | `MOJO_MAX_TEXT_CHARS` (100..50000, mặc định 5000), `MOJO_DEFAULT_FORMAT`, `MOJO_DEFAULT_RATE_LIMIT_RPM`, `MOJO_DEFAULT_MONTHLY_CHAR_LIMIT`, `MOJO_MAX_BODY_BYTES`, `MOJO_CORS_ORIGINS` |
+| Giới hạn API | `MOJO_MAX_TEXT_CHARS` (100..50000, mặc định 5000), `MOJO_DEFAULT_FORMAT`, `MOJO_DEFAULT_RATE_LIMIT_RPM`, `MOJO_DEFAULT_MONTHLY_CHAR_LIMIT`, `MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT`, `MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT`, `MOJO_MAX_BODY_BYTES`, `MOJO_CORS_ORIGINS` |
 | Vận hành | `MOJO_METRICS_TOKEN`, `MOJO_ENABLE_DOCS`, `MOJO_PUBLIC_BASE_URL`, `HOST`, `PORT`, `WEB_CONCURRENCY` |
 
 Lưu ý production (`MOJO_ENV=production`): bắt buộc đặt `MOJO_ADMIN_PASSWORD` (≥ 8 ký tự) và
@@ -155,7 +164,9 @@ Docker: xem [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.ym
   SSH vào server, copy `deploy/docker-compose.prod.yml`, pull và restart, chờ `/readyz` tối đa
   10 phút, dọn image cũ.
 - Secrets cần đặt trong repo (`Settings → Secrets and variables → Actions`):
-  `DEPLOY_SSH_KEY` (private key ed25519), `DEPLOY_HOST`, `DEPLOY_USER`.
+  `DEPLOY_SSH_KEY` (private key ed25519), `DEPLOY_HOST`, `DEPLOY_USER`. Để admin đổi model
+  local từ web, đặt thêm `MOJO_DEPLOY_GITHUB_TOKEN` trong `.env` trên server (PAT với quyền
+  `Actions: write` trên repo này).
 - Server cần thư mục `/opt/mojo-live-tts` (user deploy sở hữu) với `.env`
   (xem [`deploy/`](deploy/) và `docs/DEPLOYMENT.md` mục 4b).
 
@@ -165,19 +176,22 @@ Docker: xem [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.ym
 app/
   main.py            # app factory, middleware, lifespan, /healthz /readyz /metrics /docs /llms.txt
   config.py          # Settings từ biến môi trường MOJO_*
-  db.py              # SQLAlchemy async models: api_keys, tts_requests, idempotency_keys, voices, ...
+  db.py              # SQLAlchemy async models: api_keys, tts_requests, idempotency_keys, voices, runtime_config, ...
   schemas.py         # Pydantic request/response (TTSRequestIn, OpenAISpeechIn, KeyCreateIn, ...)
   errors.py          # error envelope thống nhất + exception handlers
   security.py        # API key, HMAC session cookie, CSRF, rate limiter, login throttle
   deps.py            # require_admin / require_user / require_bearer, audit helper
   voices.py          # catalog sync, search, sample cache, serialize_voice
   engine.py          # EngineManager (OmniVoice thật hoặc FakeEngine) + single-worker queue
-  tts.py             # orchestration: idempotency, quota, rate limit, synthesize, storage
-  audio.py           # encode wav/flac/mp3/opus/aac/pcm (ffmpeg fallback imageio-ffmpeg)
+  tts.py             # orchestration TTS: idempotency, quota, rate limit, synthesize, stream_frames
+  units.py           # ASR / LLM proxy + rate limit, quota riêng, metering
+  audio.py           # encode wav/flac/mp3/opus/aac/pcm + probe duration audio upload
   usage.py           # usage aggregation, quota snapshot, request serialization
-  services.py        # Services container (db, catalog, engine, limiter, tts)
+  prewarm.py         # prebuild VoiceClonePrompt lúc khởi động
+  runtimeconfig.py   # cấu hình ASR/LLM/step lưu DB + GitHub workflow_dispatch
+  services.py        # Services container (db, catalog, engine, limiter, tts, units)
   routers/
-    public.py        # /v1/models, /v1/voices, /v1/tts, /v1/audio/speech, /v1/me, /v1/usage/*
+    public.py        # /v1/models, /v1/voices, /v1/tts, /v1/tts/stream, /v1/audio/*, /v1/chat/completions, /v1/me, /v1/usage/*
     admin.py         # /api/admin/*
     user.py          # /api/user/*
     _shared.py       # query/serve request audio dùng chung
@@ -210,8 +224,8 @@ Xem thêm `engine/MOJO_FORK.md` và `engine/docs/serving.md`.
   đăng nhập sai theo IP.
 - User: cookie phiên chỉ tham chiếu key id + `session_version`; mỗi request kiểm tra lại key
   trong DB nên thu hồi/rotate có hiệu lực ngay; đổi mật khẩu/session_version vô hiệu hoá cookie cũ.
-- Rate limit cửa sổ trượt theo key; quota ký tự theo tháng dương lịch UTC (tính cả request đang
-  xử lý để tránh vượt quota đồng thời).
+- Rate limit cửa sổ trượt theo key; quota theo tháng dương lịch UTC tính riêng cho từng dịch vụ
+  (TTS ký tự, ASR giây audio, LLM token; tính cả request đang xử lý để tránh vượt quota đồng thời).
 - Dùng HTTPS + reverse proxy ở production, đặt `MOJO_COOKIE_SECURE=1`, `MOJO_TRUST_PROXY=1` khi
   proxy tin cậy truyền `X-Forwarded-*`.
 - `MOJO_ENABLE_DOCS=0` để tắt `/docs` + `/openapi.json`; `/metrics` chỉ bật khi có `MOJO_METRICS_TOKEN`.

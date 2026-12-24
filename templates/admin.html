@@ -140,6 +140,9 @@
             <hr class="sep">
             <div class="section-title">Theo nguồn</div>
             <div class="progress-list" id="overview-by-source"></div>
+            <hr class="sep">
+            <div class="section-title">Theo dịch vụ</div>
+            <div class="progress-list" id="overview-by-service"></div>
           </div>
         </div>
 
@@ -233,7 +236,7 @@
                   <th>Key</th>
                   <th>Trạng thái</th>
                   <th class="num">RPM</th>
-                  <th>Hạn mức tháng</th>
+                  <th>Hạn mức tháng (TTS / ASR / LLM)</th>
                   <th class="num">Tổng yêu cầu</th>
                   <th>Hết hạn</th>
                   <th>Dùng lần cuối</th>
@@ -393,7 +396,7 @@
               </label>
               <label class="field" id="pg-instruct-field" hidden>
                 Mô tả giọng (instruct)
-                <input type="text" id="pg-instruct" maxlength="500" placeholder="Ví dụ: Giọng nam trầm miền Bắc, kể chuyện chậm rãi" autocomplete="off">
+                <input type="text" id="pg-instruct" maxlength="500" placeholder="male, young adult, moderate pitch, vietnamese accent" autocomplete="off">
               </label>
             </div>
 
@@ -590,6 +593,58 @@
             <div class="card-title"><h3>Catalog giọng nói</h3></div>
             <div class="kv" id="system-catalog"></div>
           </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">
+            <h3>Dịch vụ ASR / LLM</h3>
+            <span id="rc-status" class="badge">—</span>
+          </div>
+          <p class="small muted" style="margin:0 0 12px">
+            Chọn mô hình local hoặc chuyển LLM sang dịch vụ OpenAI-compatible bên ngoài.
+            Mô hình local được áp dụng bằng GitHub Actions khi nhấn “Áp dụng &amp; triển khai”;
+            chế độ ngoài và số bước TTS có hiệu lực ngay.
+          </p>
+          <form id="rc-form" autocomplete="off">
+            <div class="grid-2">
+              <label class="field">Chế độ LLM
+                <select id="rc-llm-mode">
+                  <option value="local">Local (GPU server)</option>
+                  <option value="external">External OpenAI-compatible</option>
+                </select>
+              </label>
+              <label class="field">Model LLM local
+                <select id="rc-llm-preset"></select>
+              </label>
+              <label class="field">HF model ID tuỳ chỉnh (LLM)
+                <input type="text" id="rc-llm-model" maxlength="150" placeholder="Qwen/Qwen3-14B-AWQ">
+              </label>
+              <label class="field">External LLM base URL
+                <input type="text" id="rc-llm-url" maxlength="500" placeholder="https://llm.example.test/v1">
+              </label>
+              <label class="field">Model ASR
+                <select id="rc-asr-preset"></select>
+              </label>
+              <label class="field">HF model ID tuỳ chỉnh (ASR)
+                <input type="text" id="rc-asr-model" maxlength="150" placeholder="CohereLabs/cohere-transcribe-2.0-vllm">
+              </label>
+              <label class="field">GPU utilization LLM (0.05–0.95)
+                <input type="number" id="rc-llm-util" min="0.05" max="0.95" step="0.01">
+              </label>
+              <label class="field">GPU utilization ASR (0.05–0.95)
+                <input type="number" id="rc-asr-util" min="0.05" max="0.95" step="0.01">
+              </label>
+              <label class="field">Số bước TTS mặc định (để trống = 32)
+                <input type="number" id="rc-num-step" min="1" max="200" step="1" placeholder="32">
+              </label>
+            </div>
+            <div id="rc-error" class="alert error" hidden></div>
+            <div class="row row-wrap" style="margin-top:12px">
+              <button type="submit" class="btn btn-primary" id="rc-apply">Áp dụng</button>
+              <button type="submit" class="btn" id="rc-deploy" data-deploy="true">Áp dụng &amp; triển khai</button>
+              <span class="small muted" id="rc-deploy-hint"></span>
+            </div>
+          </form>
         </div>
 
         <div class="card">
