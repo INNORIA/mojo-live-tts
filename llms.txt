@@ -1,20 +1,28 @@
 # Mojo (TTS · ASR · LLM)
 
-> Self-hosted low-latency robot conversation API on one GPU: OmniVoice TTS with
+> Self-hosted OpenAI-compatible speech & chat API on one GPU: OmniVoice TTS with
 > per-sentence audio streaming (`/v1/tts/stream`), Cohere Transcribe 2.0 ASR
 > (`/v1/audio/transcriptions`), and Qwen3 / external OpenAI-compatible LLM
 > (`/v1/chat/completions`). One API key, three independent monthly quotas:
 > TTS = text characters, ASR = audio seconds, LLM = input+output tokens.
-> 2,689-voice catalog with auto / design / clone modes. Admin web at /admin,
-> user studio at /. No `/v1/agent/converse` orchestration endpoint yet.
+> Curated 200-voice public catalog (5 featured first) with auto / design / clone
+> modes. Admin web at /admin, user studio at /. No `/v1/agent/converse` yet.
 
 ## Essentials
 
 - Base URL: use the server address provided by the operator (e.g. https://tts.mate.ai.vn).
 - Auth: `Authorization: Bearer mjk_...` (API keys issued in /admin; shown once).
-- Models: TTS `mojo-tts-1` (aliases: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`);
-  ASR `cohere` (CohereLabs/cohere-transcribe-2.0-vllm, Nano option available);
-  LLM `Qwen/Qwen3-14B-AWQ` by default (admin can switch presets or external URL).
+- Models (`GET /v1/models`, `GET /v1/models/{id}` — 3 active service models):
+  TTS `mojo-tts-1` (aliases: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`);
+  ASR `cohere` (CohereLabs/cohere-transcribe-2.0-vllm; OpenAI aliases `whisper-1`,
+  `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`);
+  LLM `Qwen/Qwen3-14B-AWQ` by default (OpenAI aliases `gpt-4o`, `gpt-4o-mini`,
+  `gpt-4.1`, `gpt-3.5-turbo`, `o1`, `o3`, `o4-mini`, ...; admin can switch presets
+  or external URL). Unknown model → 404 `model_not_found` with OpenAI error envelope.
+- OpenAI SDK: point `base_url` at the Mojo server and use the same key for
+  `audio.speech.create` (`model="tts-1"`), `audio.transcriptions.create`
+  (`model="whisper-1"`), and `chat.completions.create` (`model="gpt-4o-mini"`);
+  aliases map to the active GPU models and meter to their own service quota.
 - Health: `GET /readyz` (public, 200 = ready), `GET /healthz`.
 - OpenAPI: `/openapi.json` — Swagger UI: `/docs` — Full agent guide: `/agent-guide.md`
   (also `/AGENTS.md`, repository `docs/AGENT_GUIDE.md`).
@@ -69,7 +77,8 @@
 - `POST /v1/audio/transcriptions` — multipart form: `file` (required, max 50 MiB /
   `MOJO_ASR_MAX_FILE_BYTES`), optional `model`, `language` (e.g. `vi`),
   `response_format` = `json|text|srt|vtt|verbose_json`, `prompt`, `temperature`,
-  `timestamp_granularities` (`word`, `segment`).
+  `timestamp_granularities` (`word`, `segment`). `model` defaults to `cohere` and accepts
+  `whisper-1` / `gpt-4o-transcribe` / `gpt-4o-mini-transcribe`.
 - Response: upstream body passthrough; headers `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`,
   `X-Mojo-Usage-Value` (seconds), `X-Mojo-Quota-*`, `X-RateLimit-*`.
 - Metered in `tts_requests` with `service='asr'`; quota `monthly_asr_seconds_limit`.
@@ -77,7 +86,7 @@
 ## LLM (chat, billed in input+output tokens)
 
 - `POST /v1/chat/completions` — OpenAI-compatible JSON (`messages`, `model`, `stream`, ...).
-  `model` defaults to the server's configured LLM.
+  `model` defaults to the server's configured LLM and accepts common OpenAI chat model aliases.
 - `stream: true` → SSE passthrough; `stream_options.include_usage` is forced true so exact
   token counts are metered (falls back to input/output text estimate if absent).
 - Headers: `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`, `X-Mojo-Usage-Value` (tokens;
@@ -103,7 +112,7 @@
 ## Usage & limits
 
 - `GET /v1/me` — key info, all-time/month usage, `quota` (TTS), `quotas` (tts/asr/llm),
-  rate limit, model.
+  rate limit, `model` (TTS) and `models` (all 3 active ids).
 - `GET /v1/usage/summary?days=14` — summary metrics, daily series, top voices, breakdown by
   format/mode/source, `by_service`, quotas, rate limit.
 - `GET /v1/usage/requests?service=tts|asr|llm&status=&mode=&format=&voice_id=&days=&limit=&offset=`
@@ -154,6 +163,8 @@
 ## Minimal examples
 
 ```bash
+curl -s "$BASE_URL/v1/models"
+
 curl -s -X POST "$BASE_URL/v1/tts" \
   -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
   -H "Idempotency-Key: demo-0001" \

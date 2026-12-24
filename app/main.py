@@ -89,7 +89,7 @@ _EXPOSE_HEADERS = [
 ]
 
 _OPENAPI_TAGS = [
-    {"name": "public", "description": "Versioned public API under /v1 (catalog, TTS, usage)."},
+    {"name": "public", "description": "OpenAI-compatible API under /v1 (TTS, ASR, LLM, models, catalog, usage)."},
     {"name": "admin", "description": "Admin API under /api/admin (cookie session + CSRF)."},
     {"name": "user", "description": "User studio API under /api/user (API-key cookie session + CSRF)."},
     {"name": "system", "description": "Health, readiness and metrics endpoints."},
@@ -543,12 +543,15 @@ def _read_project_text(relative: str) -> Optional[str]:
 
 def _fallback_llms_txt(settings: Settings) -> str:
     return (
-        "# Mojo TTS\n\n"
-        "> Self-hosted multilingual text-to-speech API (OmniVoice engine).\n\n"
-        f"- Model: {MODEL_ID}\n"
+        "# Mojo (TTS · ASR · LLM)\n\n"
+        "> Self-hosted OpenAI-compatible speech & chat API on one GPU (OmniVoice TTS, "
+        "Cohere Transcribe 2.0 ASR, Qwen3 LLM).\n\n"
+        f"- Models: `GET /v1/models` (TTS `{MODEL_ID}`, ASR `cohere`, LLM `Qwen/Qwen3-14B-AWQ`)\n"
         f"- Base URL: {settings.public_base or 'http://localhost:8000'}\n"
         "- Auth: `Authorization: Bearer mjk_...` (issue keys in the admin panel at /admin)\n"
-        "- Synthesize: `POST /v1/tts` (native) or `POST /v1/audio/speech` (OpenAI-compatible)\n"
+        "- TTS: `POST /v1/audio/speech` (OpenAI) or `POST /v1/tts` / `/v1/tts/stream` (native)\n"
+        "- ASR: `POST /v1/audio/transcriptions` (multipart `file`, billed in audio seconds)\n"
+        "- LLM: `POST /v1/chat/completions` (JSON or SSE, billed in tokens)\n"
         "- Catalog: `GET /v1/voices`, `GET /v1/voices/facets`, `GET /v1/voices/{id}`\n"
         "- OpenAPI: `/openapi.json`, Swagger UI: `/docs`\n"
         "- Full agent guide: `/agent-guide.md` (also in repository: docs/AGENT_GUIDE.md)\n"
@@ -558,16 +561,16 @@ def _fallback_llms_txt(settings: Settings) -> str:
 
 def _fallback_agent_guide() -> str:
     return (
-        "# Mojo TTS — Agent guide\n\n"
+        "# Mojo (TTS · ASR · LLM) — Agent guide\n\n"
         "See `/openapi.json` for the complete schema. Quick reference:\n\n"
-        "1. Authenticate with `Authorization: Bearer mjk_...`.\n"
-        "2. `POST /v1/tts` with JSON `{text, voice_id?, instruct?, language?, "
-        "response_format?, speed?, duration?, options?}`. Response is audio bytes.\n"
-        "3. Or `POST /v1/audio/speech` with `{model?, input, voice, response_format?, speed?}` "
-        "(OpenAI compatible).\n"
-        "4. Search voices with `GET /v1/voices?q=&language=&gender=&provider=&cloneable=true`.\n"
-        "5. Errors use `{\"error\":{\"code\",\"message\",\"type\",\"param\",\"request_id\"}}`.\n"
-        "6. Send `Idempotency-Key` on TTS calls to make retries safe.\n"
+        "1. Authenticate with `Authorization: Bearer mjk_...`; one key works for all 3 services.\n"
+        "2. Discover models with `GET /v1/models` and voices with `GET /v1/voices`.\n"
+        "3. TTS: `POST /v1/audio/speech` with `{model?, input, voice, response_format?, speed?}` "
+        "(OpenAI), or `POST /v1/tts` / `/v1/tts/stream` (native).\n"
+        "4. ASR: `POST /v1/audio/transcriptions` with multipart `file` (billed in audio seconds).\n"
+        "5. LLM: `POST /v1/chat/completions` with `{model?, messages, stream?}` (billed in tokens).\n"
+        "6. Errors use `{\"error\":{\"code\",\"message\",\"type\",\"param\",\"request_id\"}}`.\n"
+        "7. Send `Idempotency-Key` on TTS calls to make retries safe.\n"
     )
 
 
@@ -605,10 +608,12 @@ def create_app(
         title="Mojo TTS API",
         version=__version__,
         description=(
-            "Mojo TTS — multilingual text-to-speech on OmniVoice. Native `/v1/tts`, "
-            "OpenAI-compatible `/v1/audio/speech`, a voice catalog with 2,600+ voices "
-            "and per-key usage metering. Full agent documentation: `/agent-guide.md` "
-            "and `/llms.txt`."
+            "Mojo — OpenAI-compatible TTS, ASR and LLM API on one GPU: OmniVoice "
+            "speech synthesis (`/v1/audio/speech`, `/v1/tts`, `/v1/tts/stream`), "
+            "Cohere Transcribe 2.0 (`/v1/audio/transcriptions`) and Qwen3 chat "
+            "completions (`/v1/chat/completions`), with a curated 200-voice catalog, "
+            "three independent quotas and per-key usage metering. Agent docs: "
+            "`/agent-guide.md`, `llms.txt`, `AGENTS.md`."
         ),
         docs_url=None,  # custom Swagger route below so it can be toggled
         redoc_url=None,

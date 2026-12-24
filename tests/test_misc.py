@@ -16,26 +16,45 @@ async def test_models_endpoint(client: httpx.AsyncClient) -> None:
     assert r.status_code == 200
     data = r.json()
     assert data["object"] == "list"
-    assert len(data["data"]) == 1
+    assert [m["id"] for m in data["data"]] == [
+        "mojo-tts-1",
+        "cohere",
+        "Qwen/Qwen3-14B-AWQ",
+    ]
     m = data["data"][0]
-    assert m["id"] == "mojo-tts-1"
     assert m["object"] == "model"
     assert m["owned_by"] == "mojo"
+    assert m["service"] == "tts"
     assert m["modes"] == ["auto", "design", "clone"]
     assert set(m["response_formats"]) == {"mp3", "wav", "flac", "opus", "aac", "pcm"}
     assert m["capabilities"]["tts"] is True
     assert m["capabilities"]["streaming"] is True
     assert m["capabilities"]["streaming_endpoint"] == "/v1/tts/stream"
     assert m["capabilities"]["openai_compatible"] == "/v1/audio/speech"
+    assert data["data"][1]["service"] == "asr"
+    assert data["data"][1]["endpoint"] == "/v1/audio/transcriptions"
+    assert data["data"][1]["capabilities"]["billing_unit"] == "audio_seconds"
+    assert data["data"][2]["service"] == "llm"
+    assert data["data"][2]["endpoint"] == "/v1/chat/completions"
+    assert data["data"][2]["capabilities"]["billing_unit"] == "tokens"
+    assert all(item["object"] == "model" and item["created"] > 0 for item in data["data"])
 
     for name in ("mojo-tts-1", "mojo-tts", "OMNIVOICE", "tts-1", "tts-1-hd"):
         r = await client.get(f"/v1/models/{name}")
         assert r.status_code == 200, name
         assert r.json()["id"] == "mojo-tts-1"
+    for name in ("cohere", "whisper-1", "gpt-4o-transcribe"):
+        r = await client.get(f"/v1/models/{name}")
+        assert r.status_code == 200, name
+        assert r.json()["id"] == "cohere"
+    for name in ("Qwen/Qwen3-14B-AWQ", "qwen3-14b", "gpt-4o", "gpt-4o-mini"):
+        r = await client.get(f"/v1/models/{name}")
+        assert r.status_code == 200, name
+        assert r.json()["id"] == "Qwen/Qwen3-14B-AWQ"
 
     r = await client.get("/v1/models/nope")
     err = assert_error(r, 404, "model_not_found", param="model")
-    assert "mojo-tts-1" in err["message"]
+    assert all(item in err["message"] for item in ("mojo-tts-1", "cohere", "Qwen/Qwen3-14B-AWQ"))
 
 
 async def test_unknown_model_is_rejected_on_tts(client: httpx.AsyncClient) -> None:

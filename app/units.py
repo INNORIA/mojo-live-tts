@@ -22,6 +22,7 @@ from fastapi.responses import Response, StreamingResponse
 from app.audio import probe_audio_bytes_duration
 from app.db import APIKey, TTSRequest
 from app.errors import APIError
+from app.models import normalize_asr_model, normalize_llm_model
 from app.security import SlidingWindowLimiter
 from app.timeutil import iso_utc, period_bounds, utcnow
 from app.tts import _quota_headers, _rate_headers
@@ -188,7 +189,7 @@ class UnitService:
         t0 = time.perf_counter()
         settings = self.settings
         base_url = (settings.asr_base_url or "").rstrip("/")
-        model = str(form.get("model") or settings.asr_model or "cohere")
+        model = normalize_asr_model(form.get("model"), settings)
         response_format = str(form.get("response_format") or "json")
         started_at = None
         if not base_url:
@@ -334,7 +335,7 @@ class UnitService:
                 "LLM service is not configured on this server (MOJO_LLM_BASE_URL is empty).",
                 type="api_error",
             )
-        model = str(body.get("model") or settings.llm_model or "Qwen/Qwen3-14B-AWQ")
+        model = normalize_llm_model(body.get("model"), settings)
         body["model"] = model
         stream = bool(body.get("stream"))
         input_text = _messages_text(body.get("messages") or [])

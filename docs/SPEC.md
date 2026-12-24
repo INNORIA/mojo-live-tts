@@ -89,7 +89,8 @@ Mọi response có header `X-Request-Id`. Request thành công có thêm `X-Mojo
 |---|---|---|---|
 | GET | `/healthz` | public | Liveness |
 | GET | `/readyz` | public | Readiness: DB + engine + catalog |
-| GET | `/v1/models` | public | Danh sách model (`mojo-tts-1`) |
+| GET | `/v1/models` | public | Danh sách 3 model đang chạy (`mojo-tts-1`, ASR `cohere`, LLM `Qwen/Qwen3-14B-AWQ`), định dạng OpenAI `{"object":"list","data":[...]}` |
+| GET | `/v1/models/{model_id}` | public | Chi tiết 1 model (nhận id lẫn alias OpenAI; `{model_id:path}` nhận id chứa `/`) |
 | GET | `/v1/voices` | public | Tìm/lọc/phân trang catalog giọng |
 | GET | `/v1/voices/facets` | public | Thống kê bộ lọc (ngôn ngữ, giới tính, provider, accent) |
 | GET | `/v1/voices/{voice_id}` | public | Chi tiết giọng |
@@ -99,11 +100,18 @@ Mọi response có header `X-Request-Id`. Request thành công có thêm `X-Mojo
 | POST | `/v1/audio/speech` | Bearer | Tương thích OpenAI, trả audio binary |
 | POST | `/v1/audio/transcriptions` | Bearer | ASR (multipart, OpenAI-compatible), tính giây audio |
 | POST | `/v1/chat/completions` | Bearer | LLM (JSON hoặc SSE, OpenAI-compatible), tính input + output token |
-| GET | `/v1/me` | Bearer | Thông tin key + `quota` (TTS) và `quotas` (tts/asr/llm) |
+| GET | `/v1/me` | Bearer | Thông tin key + `quota` (TTS), `quotas` (tts/asr/llm), `model` (TTS) và `models` (cả 3 model) |
 | GET | `/v1/usage/summary` | Bearer | Tổng hợp usage của key (có `by_service`) |
 | GET | `/v1/usage/requests` | Bearer | Lịch sử request của key (lọc `service=tts|asr|llm`) |
 | GET | `/v1/usage/requests/{id}` | Bearer | Chi tiết request |
 | GET | `/v1/usage/requests/{id}/audio` | Bearer | Tải audio đã lưu (nếu còn) |
+
+`GET /v1/models` trả danh sách 3 model TTS/ASR/LLM đang kích hoạt theo chuẩn OpenAI
+(`object: "list"`, mỗi phần tử có `id`, `object: "model"`, `created`, `owned_by`, `service`,
+`endpoint`, `aliases`, `capabilities` với `openai_compatible` và `billing_unit`);
+model TTS còn có `modes`, `response_formats`, `default_format`, `max_text_chars`,
+`speed_range`, `duration_range_seconds`. Một API key dùng được cho cả 3 dịch vụ với OpenAI SDK
+cùng `base_url`; quota tháng tính riêng theo đơn vị của từng dịch vụ.
 
 ### 4.2. Tổng hợp giọng nói
 
@@ -162,6 +170,9 @@ Native `POST /v1/tts`:
 
 - Multipart `file` + các form tuỳ chọn `model`, `language`, `response_format`
   (`json|text|srt|vtt|verbose_json`), `prompt`, `temperature`, `timestamp_granularities`.
+- `model` mặc định `MOJO_ASR_MODEL` (`cohere`); chấp nhận alias OpenAI (`whisper-1`,
+  `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`), ánh xạ về model thực tế trước khi proxy;
+  model không hợp lệ → `404 model_not_found` (`param: model`).
 - Proxy tới `mojo-asr` (Cohere Transcribe 2.0 trên vLLM) với `MOJO_INTERNAL_AI_KEY`;
   giới hạn kích thước `MOJO_ASR_MAX_FILE_BYTES` (50 MiB).
 - Quota riêng `monthly_asr_seconds_limit`, số giây lấy từ probe audio thực tế (fallback
@@ -169,7 +180,10 @@ Native `POST /v1/tts`:
 
 #### 4.2.3. LLM `POST /v1/chat/completions`
 
-- Body OpenAI-compatible (`messages`, `model`, `stream`, `temperature`, ...); proxy tới
+- Body OpenAI-compatible (`messages`, `model`, `stream`, `temperature`, ...); `model` mặc định
+  `MOJO_LLM_MODEL` (`Qwen/Qwen3-14B-AWQ`), chấp nhận alias OpenAI phổ biến (`gpt-4o`,
+  `gpt-4o-mini`, `gpt-4.1`, `gpt-3.5-turbo`, `o1`, `o3`, `o4-mini`, ...), ánh xạ về model thực tế
+  trước khi proxy; model không hợp lệ → `404 model_not_found` (`param: model`). Proxy tới
   `mojo-llm` (vLLM Qwen3) hoặc LLM ngoài do admin cấu hình.
 - Khi `stream=true`, force `stream_options.include_usage=True` để đếm chính xác token;
   nếu upstream không trả usage thì ước lượng từ input/output text.

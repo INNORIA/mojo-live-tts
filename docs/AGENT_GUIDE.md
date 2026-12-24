@@ -14,10 +14,16 @@ hoặc `https://tts.example.com`). OpenAPI máy đọc: `GET {BASE_URL}/openapi.
 
 - **Auth API**: header `Authorization: Bearer mjk_...`. API key do admin cấp qua `/admin`
   hoặc `POST /api/admin/keys`. Key chỉ hiện một lần khi tạo/rotate — hãy lưu ngay.
-- **Ba dịch vụ dùng chung một API key, quota tháng tính riêng**:
+- **Ba dịch vụ dùng chung một API key, quota tháng tính riêng** (`GET /v1/models` liệt kê
+  đủ 3 model đang chạy, `GET /v1/models/{id}` xem chi tiết kể cả alias và billing_unit):
   - TTS `mojo-tts-1` (alias: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`) → **ký tự văn bản**.
-  - ASR `cohere` (Cohere Transcribe 2.0) → **giây audio**.
-  - LLM `Qwen/Qwen3-14B-AWQ` mặc định (admin có thể đổi preset hoặc dùng LLM ngoài) → **input + output token**.
+  - ASR `cohere` (Cohere Transcribe 2.0; alias OpenAI: `whisper-1`, `gpt-4o-transcribe`,
+    `gpt-4o-mini-transcribe`) → **giây audio**.
+  - LLM `Qwen/Qwen3-14B-AWQ` mặc định (alias OpenAI: `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`,
+    `gpt-3.5-turbo`, `o1`, `o3`, `o4-mini`, …; admin có thể đổi preset hoặc dùng LLM ngoài)
+    → **input + output token**.
+  - Model không tồn tại → `404 model_not_found`. Với OpenAI SDK, dùng chung
+    `base_url="$BASE_URL/v1"` + một API key cho cả 3 dịch vụ; alias được ánh xạ sang model GPU thực tế.
 - **Tổng hợp giọng**: `POST /v1/tts` (native, khuyến nghị), `POST /v1/tts/stream` (streaming
   audio theo từng câu cho robot, NDJSON/SSE), hoặc `POST /v1/audio/speech` (tương thích OpenAI).
   Hai endpoint đầu trả bytes audio; `/v1/tts/stream` trả luồng frame chứa base64 PCM16 24 kHz mono.
@@ -98,11 +104,15 @@ Người dùng cuối không đăng ký tài khoản; họ vào `{BASE_URL}/` v�
 ```bash
 curl -s "$BASE_URL/v1/models"
 curl -s "$BASE_URL/v1/models/mojo-tts-1"
+curl -s "$BASE_URL/v1/models/Qwen/Qwen3-14B-AWQ"   # id chứa '/' nên dùng path param
+curl -s "$BASE_URL/v1/models/gpt-4o-mini"           # alias → Qwen/Qwen3-14B-AWQ
 ```
 
-`/v1/models` trả `{"object":"list","data":[{...}]}`; phần tử chứa `id`, `modes`
-(`auto`/`design`/`clone`), `response_formats`, `default_format`, `max_text_chars`,
-`speed_range`, `duration_range_seconds`, `aliases`, `capabilities`.
+`/v1/models` trả `{"object":"list","data":[{...}]}` theo chuẩn OpenAI với 3 phần tử
+(TTS, ASR, LLM), mỗi phần tử có `id`, `object`, `created`, `owned_by`, `service`,
+`endpoint`, `aliases`, `capabilities` (gồm `openai_compatible` và `billing_unit`).
+Model TTS bổ sung `modes` (`auto`/`design`/`clone`), `response_formats`,
+`default_format`, `max_text_chars`, `speed_range`, `duration_range_seconds`.
 
 ### 3.2. Tìm giọng (public, không cần auth)
 
@@ -391,9 +401,11 @@ cho toàn bộ request, và audio được phát ngay khi sinh xong từng câu 
 - Multipart form (tương thích OpenAI):
   - `file` (bắt buộc): `mp3`, `wav`, `flac`, `ogg`, `webm`, `m4a`, … tối đa
     `MOJO_ASR_MAX_FILE_BYTES` (mặc định 50 MiB; vượt → `413 payload_too_large`).
-  - Tuỳ chọn: `model` (mặc định `cohere`), `language` (vd `vi`), `response_format`
-    (`json` mặc định | `text` | `srt` | `vtt` | `verbose_json`), `prompt`, `temperature`,
-    `timestamp_granularities` (`word`, `segment` — với `verbose_json`).
+  - Tuỳ chọn: `model` (mặc định `cohere`; nhận alias `whisper-1`, `gpt-4o-transcribe`,
+    `gpt-4o-mini-transcribe`, model lạ → `404 model_not_found`), `language` (vd `vi`),
+    `response_format` (`json` mặc định | `text` | `srt` | `vtt` | `verbose_json`),
+    `prompt`, `temperature`, `timestamp_granularities` (`word`, `segment` — với `verbose_json`).
+- Request gửi xuống `mojo-asr` luôn mang `model` chuẩn (`cohere`), bất kể client dùng id hay alias.
 - Response: passthrough từ `mojo-asr` (Cohere Transcribe 2.0 trên vLLM), kèm headers
   `X-Mojo-Request-Id`, `X-Mojo-Processing-Ms`, `X-Mojo-Usage-Value` (giây audio), `X-Mojo-Quota-*`,
   `X-RateLimit-*`.
@@ -409,9 +421,11 @@ curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
 
 ### 4.8. LLM `POST /v1/chat/completions` (tính input + output token)
 
-- Body OpenAI-compatible: `messages`, `model` (mặc định model server), `stream`, `temperature`,
-  `max_tokens`, `tools`, …; response JSON hoặc SSE passthrough từ `mojo-llm`
-  (vLLM Qwen3) / LLM ngoài do admin cấu hình.
+- Body OpenAI-compatible: `messages`, `model` (mặc định model server; nhận alias phổ biến
+  như `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-3.5-turbo`, `o1`, `o3`, `o4-mini`; model lạ
+  → `404 model_not_found`), `stream`, `temperature`, `max_tokens`, `tools`, …;
+  request gửi xuống upstream luôn mang `model` thực tế; response JSON hoặc SSE passthrough
+  từ `mojo-llm` (vLLM Qwen3) / LLM ngoài do admin cấu hình.
 - Khi `stream: true`, server tự thêm `stream_options.include_usage=true` để lấy số token chính
   xác từ chunk cuối; nếu upstream không trả usage thì ước lượng từ input/output text.
 - Quota riêng `monthly_llm_tokens_limit` = `prompt_tokens + completion_tokens`, lưu vào
@@ -458,7 +472,7 @@ envelope này và có `X-Request-Id`. Hãy log `error.code` + `error.request_id`
 | 401 | `admin_auth_required` | Admin chưa đăng nhập / cookie hết hạn. |
 | 401 | `user_session_invalid` | Cookie studio hết hạn/không hợp lệ; đăng nhập lại. |
 | 403 | `csrf_failed` | Thiếu/sai `X-CSRF-Token` trên request ghi của admin/user (lấy từ `/api/.../me`). |
-| 404 | `model_not_found` (param `model`) | Model không hỗ trợ; dùng `mojo-tts-1` hoặc alias. |
+| 404 | `model_not_found` (param `model`) | Model không hỗ trợ; dùng id/alias trong `GET /v1/models` (`mojo-tts-1`, `cohere`, `Qwen/Qwen3-14B-AWQ` hoặc alias OpenAI tương ứng). |
 | 404 | `voice_not_found` (param `voice_id`) | `voice_id` không có trong catalog. |
 | 404 | `request_not_found` | Request id không tồn tại hoặc thuộc key khác. |
 | 404 | `audio_not_available` | Audio đã bị dọn theo retention hoặc request chưa/chưa có audio. |

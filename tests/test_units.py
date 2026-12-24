@@ -170,6 +170,48 @@ async def test_llm_completions_json_and_sse_meter_tokens(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_openai_model_aliases_resolve_and_unknown_404(tmp_path) -> None:
+    async with _env(tmp_path) as (client, seen):
+        h = bearer(await make_key(client, name="aliases"))
+        models = (await client.get("/v1/models")).json()["data"]
+        assert [m["id"] for m in models] == ["mojo-tts-1", "cohere", "Qwen/Qwen3-14B-AWQ"]
+
+        r = await client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("clip.wav", _wav_bytes(1.0), "audio/wav")},
+            data={"model": "whisper-1"},
+            headers=h,
+        )
+        assert r.status_code == 200, r.text
+        assert b'name="model"\r\n\r\ncohere\r\n' in seen["asr"][0].content
+
+        r = await client.post(
+            "/v1/chat/completions",
+            json={"model": "gpt-4o-mini", "messages": [{"role": "user", "content": "Xin chào"}]},
+            headers=h,
+        )
+        assert r.status_code == 200, r.text
+        assert json.loads(seen["llm"][0].content)["model"] == "Qwen/Qwen3-14B-AWQ"
+
+        bad_asr = await client.post(
+            "/v1/audio/transcriptions",
+            files={"file": ("clip.wav", _wav_bytes(1.0), "audio/wav")},
+            data={"model": "nope-asr"},
+            headers=h,
+        )
+        assert_error(bad_asr, 404, "model_not_found", param="model")
+
+        bad_llm = await client.post(
+            "/v1/chat/completions",
+            json={"model": "nope-llm", "messages": [{"role": "user", "content": "Xin chào"}]},
+            headers=h,
+        )
+        assert_error(bad_llm, 404, "model_not_found", param="model")
+        assert len(seen["asr"]) == 1
+        assert len(seen["llm"]) == 1
+
+
+@pytest.mark.asyncio
 async def test_usage_summary_breaks_down_services(tmp_path) -> None:
     async with _env(tmp_path) as (client, _):
         raw = await make_key(

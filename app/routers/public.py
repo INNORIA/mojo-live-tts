@@ -11,10 +11,11 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, Response, UploadFile
 from fastapi.responses import StreamingResponse
 
-from app.config import MODEL_ID, VALID_FORMATS
+from app.config import MODEL_ID
 from app.db import APIKey, TTSRequest
 from app.deps import get_services, require_bearer
 from app.errors import APIError
+from app.models import find_model, model_catalog
 from app.routers._shared import query_requests, serve_request_audio
 from app.schemas import (
     OpenAISpeechIn,
@@ -26,7 +27,7 @@ from app.schemas import (
 from app.security import client_ip, request_user_agent
 from app.services import Services
 from app.timeutil import utcnow
-from app.tts import MODEL_ALIASES, build_native_job, build_openai_job
+from app.tts import build_native_job, build_openai_job
 from app.usage import (
     key_info,
     key_usage_stats,
@@ -42,8 +43,6 @@ from app.voices import (
 from app.reftext import internal_asr_available
 
 router = APIRouter(prefix="/v1", tags=["public"])
-
-_MODEL_CREATED = 1735689600  # 2025-01-01T00:00:00Z (stable id for OpenAPI clients)
 
 _AUDIO_POST_RESPONSES = {
     200: {
@@ -74,53 +73,26 @@ _AUDIO_POST_RESPONSES = {
 # ---------------------------------------------------------------------------
 
 
-def _model_payload(settings: object) -> dict:
-    return {
-        "id": MODEL_ID,
-        "object": "model",
-        "created": _MODEL_CREATED,
-        "owned_by": "mojo",
-        "name": "Mojo TTS 1",
-        "description": (
-            "OmniVoice-based multilingual TTS with automatic voice, voice design and "
-            "voice cloning from the Mojo voice catalog."
-        ),
-        "modes": ["auto", "design", "clone"],
-        "response_formats": list(VALID_FORMATS),
-        "default_format": getattr(settings, "default_format", "mp3"),
-        "max_text_chars": getattr(settings, "max_text_chars", 5000),
-        "speed_range": [0.5, 1.5],
-        "duration_range_seconds": [0.5, 300.0],
-        "aliases": sorted(MODEL_ALIASES),
-        "capabilities": {
-            "tts": True,
-            "voice_clone": True,
-            "voice_design": True,
-            "streaming": True,
-            "streaming_endpoint": "/v1/tts/stream",
-            "openai_compatible": "/v1/audio/speech",
-        },
-    }
-
-
-@router.get("/models", summary="List available models")
+@router.get("/models", summary="List available models (TTS · ASR · LLM)")
 async def list_models(request: Request) -> dict:
     services = get_services(request)
-    return {"object": "list", "data": [_model_payload(services.settings)]}
+    return {"object": "list", "data": model_catalog(services.settings)}
 
 
-@router.get("/models/{model_id}", summary="Get one model")
+@router.get("/models/{model_id:path}", summary="Get one model")
 async def get_model(model_id: str, request: Request) -> dict:
-    if model_id != MODEL_ID and model_id.lower() not in MODEL_ALIASES:
+    services = get_services(request)
+    found = find_model(model_id, services.settings)
+    if found is None:
+        available = ", ".join(item["id"] for item in model_catalog(services.settings))
         raise APIError(
             404,
             "model_not_found",
-            f"Model '{model_id}' does not exist. Available models: {MODEL_ID}.",
+            f"Model '{model_id}' does not exist. Available models: {available}.",
             type="not_found_error",
             param="model",
         )
-    services = get_services(request)
-    return _model_payload(services.settings)
+    return found
 
 
 # ---------------------------------------------------------------------------
@@ -348,6 +320,7 @@ async def openai_speech(
         200: {"description": "Transcription JSON or plain text (response_format)."},
         400: {"description": "Invalid audio or upstream rejection."},
         401: {"description": "Missing or invalid API key."},
+        404: {"description": "model_not_found"},
         413: {"description": "Audio file exceeds the size limit."},
         429: {"description": "Rate limit or monthly ASR seconds quota exceeded."},
         503: {"description": "ASR service unavailable."},
@@ -392,6 +365,7 @@ async def audio_transcriptions(
         200: {"description": "Completion JSON, or SSE stream when `stream: true`."},
         400: {"description": "Invalid request or upstream rejection."},
         401: {"description": "Missing or invalid API key."},
+        404: {"description": "model_not_found"},
         429: {"description": "Rate limit or monthly LLM token quota exceeded."},
         503: {"description": "LLM service unavailable."},
     },
@@ -427,6 +401,7 @@ async def _me_payload(services: Services, key: APIKey) -> dict:
         "quotas": {svc: await quota_snapshot(services.db, key, None, svc) for svc in ("tts", "asr", "llm")},
         "rate_limit": {"limit_rpm": rpm, "remaining": remaining, "reset_after_seconds": reset_after},
         "model": MODEL_ID,
+        "models": [item["id"] for item in model_catalog(services.settings)],
     }
 
 

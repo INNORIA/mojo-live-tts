@@ -8,8 +8,13 @@ key được cấp. Các endpoint v1 giữ tương thích ngược với bản M
 
 - Engine: fork [`INNORIA/Mj-OmniVoice`](https://github.com/INNORIA/Mj-OmniVoice) (từ
   [`k2-fsa/OmniVoice`](https://github.com/k2-fsa/OmniVoice)), tích hợp qua submodule `engine/`.
-- Catalog giọng: đồng bộ từ `https://s3.iz.io.vn/voice-data/voices.json` (2.689 giọng), nghe thử,
-  tìm kiếm/lọc, dùng giọng catalog làm reference để **clone**.
+- Catalog giọng: đồng bộ từ `https://s3.iz.io.vn/voice-data/voices.json` (2.689 giọng nguồn),
+  trong đó **200 giọng được công bố** qua `MOJO_VOICE_PUBLISH_FILE` (5 featured đứng đầu, đổi
+  không cần sửa code/restart); nghe thử, tìm kiếm/lọc, dùng giọng catalog làm reference để **clone**.
+- API chuẩn OpenAI: `GET /v1/models` (3 model TTS/ASR/LLM), `POST /v1/audio/speech`,
+  `POST /v1/audio/transcriptions`, `POST /v1/chat/completions` (JSON/SSE); dùng chung
+  `base_url` + một API key cho OpenAI SDK, alias phổ biến (`tts-1`, `whisper-1`, `gpt-4o-mini`, …)
+  được ánh xạ sang model GPU thực tế, lỗi theo envelope `{"error":{...}}`.
 - 3 chế độ tạo giọng: `auto` (giọng tự động), `design` (mô tả giọng bằng `instruct`),
   `clone` (theo `voice_id` trong catalog).
 - Định dạng đầu ra: `mp3` (mặc định), `wav`, `flac`, `opus`, `aac`, `pcm` 24 kHz mono.
@@ -31,11 +36,11 @@ key được cấp. Các endpoint v1 giữ tương thích ngược với bản M
 
 | Khu vực | Nội dung |
 |---|---|
-| API `/v1` | models, voices (search/facets/detail/sample), `POST /v1/tts`, `POST /v1/tts/stream` (NDJSON/SSE), `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` (ASR), `POST /v1/chat/completions` (LLM, JSON/SSE), `GET /v1/me`, usage summary/requests/audio |
+| API `/v1` | models (`GET /v1/models`, `/v1/models/{id}` cho 3 dịch vụ), voices (search/facets/detail/sample), `POST /v1/tts`, `POST /v1/tts/stream` (NDJSON/SSE), `POST /v1/audio/speech`, `POST /v1/audio/transcriptions` (ASR), `POST /v1/chat/completions` (LLM, JSON/SSE), `GET /v1/me`, usage summary/requests/audio |
 | Admin web `/admin` | Dashboard KPI theo cả 3 dịch vụ (request, ký tự, giây ASR, token LLM, tỉ lệ thành công, latency), biểu đồ theo ngày, top giọng/key, lỗi gần đây, quản lý API key & hạn mức riêng từng dịch vụ, cấu hình ASR/LLM/số bước TTS + triển khai model, request & tải audio, catalog giọng + sync, audit log, playground TTS |
 | User web `/` | Đăng nhập bằng API key, studio tạo giọng (auto/design/clone), nghe/tải audio, xem quota, rate limit, lịch sử request của chính key |
 | Vận hành | `/healthz`, `/readyz`, `/metrics` (Prometheus, token bảo vệ), log JSON tùy chọn, dọn audio quá hạn, đồng bộ catalog định kỳ, Dockerfile + unified compose (TTS + ASR + LLM trên cùng GPU) |
-| Kiểm thử | pytest với engine `fake` (không cần GPU): 79 test cho auth, key lifecycle, TTS, streaming, ASR/LLM metering, runtime config, quota, rate limit, idempotency, voices, admin, user, vận hành |
+| Kiểm thử | pytest với engine `fake` (không cần GPU): 86 test cho auth, key lifecycle, TTS, streaming, ASR/LLM metering & model aliases, runtime config, quota, rate limit, idempotency, voices, admin, user, vận hành |
 | CI/CD | GitHub Actions: `CI` chạy pytest mỗi push/PR; `Deploy to production` build image CUDA + OmniVoice, push GHCR, SSH deploy và chờ `/readyz`; `workflow_dispatch` với `deploy_units=true` tạo lại riêng `mojo-asr`/`mojo-llm` khi đổi model |
 
 ## 2. Cài đặt nhanh

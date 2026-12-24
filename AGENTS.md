@@ -12,12 +12,19 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
 - **Auth**: `Authorization: Bearer mjk_...`. Key do admin cấp; không bao giờ in lại key đầy đủ
   trong log/chat. Thiếu là `401 unauthenticated`, sai là `401 invalid_api_key`.
 - **Sẵn sàng**: gọi `GET /readyz` (public, 200 = ok) trước khi chạy hàng loạt. Không cần auth.
-- **Model**: chỉ `mojo-tts-1` (alias `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`).
+- **Model** (`GET /v1/models`, `GET /v1/models/{id}` — 3 service đang chạy):
+  TTS `mojo-tts-1` (alias `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`);
+  ASR `cohere` (alias OpenAI `whisper-1`, `gpt-4o-transcribe`, `gpt-4o-mini-transcribe`);
+  LLM `Qwen/Qwen3-14B-AWQ` (alias OpenAI `gpt-4o`, `gpt-4o-mini`, `gpt-4.1`, `gpt-3.5-turbo`,
+  `o1`, `o3`, `o4-mini`, ...). Model lạ → `404 model_not_found` theo envelope OpenAI.
+  Có thể dùng chung `base_url` + một key cho OpenAI SDK (`audio.speech.create`,
+  `audio.transcriptions.create`, `chat.completions.create`).
 
 ### Endpoint chính
 
 | Mục đích | Request |
 |---|---|
+| Danh sách / chi tiết model | `GET /v1/models`, `GET /v1/models/{model_id}` (`{model_id:path}` nhận cả `Qwen/Qwen3-14B-AWQ`) |
 | Tổng hợp (native, khuyến nghị) | `POST /v1/tts` JSON → bytes audio |
 | Streaming theo câu (robot, độ trễ thấp) | `POST /v1/tts/stream` JSON → NDJSON (default) hoặc SSE (`Accept: text/event-stream`) |
 | Tổng hợp (OpenAI SDK) | `POST /v1/audio/speech` JSON → bytes audio |
@@ -107,6 +114,7 @@ audio, LLM = token; `429 quota_exceeded` kèm `X-Mojo-Quota-*` của dịch vụ
 
 ```bash
 curl -s "$BASE_URL/readyz"
+curl -s "$BASE_URL/v1/models"
 curl -s "$BASE_URL/v1/voices?language=vi&cloneable=true&limit=3"
 curl -s -X POST "$BASE_URL/v1/tts" \
   -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
@@ -119,13 +127,17 @@ curl -N -X POST "$BASE_URL/v1/tts/stream" \
   -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
   -d '{"text":"Chào bạn. Hôm nay thời tiết thế nào?","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484"}'
 
-# ASR & LLM (dùng chung key, quota riêng)
+# ASR & LLM (dùng chung key, quota riêng; alias OpenAI được ánh xạ sang model đang chạy)
 curl -s -X POST "$BASE_URL/v1/audio/transcriptions" \
-  -H "Authorization: Bearer $MOJO_KEY" -F "file=@audio.wav" -F "language=vi"
+  -H "Authorization: Bearer $MOJO_KEY" -F "file=@audio.wav" -F "language=vi" -F "model=whisper-1"
 curl -s -X POST "$BASE_URL/v1/chat/completions" \
   -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
-  -d '{"messages":[{"role":"user","content":"Xin chào"}]}'
+  -d '{"model":"gpt-4o-mini","messages":[{"role":"user","content":"Xin chào"}]}'
 ```
+
+Với OpenAI Python SDK, đặt `base_url="$BASE_URL/v1"`, `api_key="$MOJO_KEY"` và dùng
+`model="tts-1"` / `"whisper-1"` / `"gpt-4o-mini"` cho 3 dịch vụ; alias được ánh xạ sang
+model GPU thực tế (`mojo-tts-1`, `cohere`, `Qwen/Qwen3-14B-AWQ`) ở `app/models.py`.
 
 ## 2. Phát triển repo này (khi là coding agent)
 
@@ -134,8 +146,8 @@ curl -s -X POST "$BASE_URL/v1/chat/completions" \
   (fork `INNORIA/Mj-OmniVoice`, nhánh `mojo/main`), import qua `omnivoice.serving`.
 - Đặc tả là hợp đồng: `docs/SPEC.md`. Mọi thay đổi hành vi API phải cập nhật đặc tả + test +
   `docs/AGENT_GUIDE.md`/`AGENTS.md`/`llms.txt` nếu ảnh hưởng Agent.
-- Chạy test (không cần GPU/model): `python3 -m pytest tests/ -q` (79 test, engine `fake`);
-  serving fork: `PYTHONPATH=engine python3 -m pytest engine/tests/test_serving.py -q` (10 test).
+- Chạy test (không cần GPU/model): `python3 -m pytest tests/ -q` (86 test, engine `fake`);
+  serving fork: `PYTHONPATH=engine python3 -m pytest engine/tests/test_serving.py -q` (12 test).
   Test dùng fixture trong `tests/conftest.py` (`app`, `client`, `services`, `mock`).
 - Cấu hình qua `MOJO_*` trong `app/config.py`; thêm biến mới phải cập nhật `.env.example`,
   `README.md`, `docs/DEPLOYMENT.md` và test nếu liên quan.
