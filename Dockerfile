@@ -27,12 +27,23 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # libsndfile1: soundfile. libgomp1: torch/CUDA. curl: healthcheck.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg libsndfile1 libgomp1 curl ca-certificates \
+      gcc g++ libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Cài service trước để tận dụng cache layer. ROOT_DIR của app = /app, nên
-# templates/, static/, docs/, llms.txt, AGENTS.md phải nằm cạnh app/.
+# Engine (submodule fork INNORIA/Mj-OmniVoice). Chỉ cài khi INSTALL_ENGINE=1.
+# Đặt trước service để đổi mã app không phải cài lại torch (layer cache).
+# Cài torch CUDA trước để pip không kéo bản torch khác; engine pin torch 2.8.0/cu128.
+COPY engine ./engine
+RUN if [ "${INSTALL_ENGINE}" = "1" ]; then \
+      pip install "torch==${TORCH_VERSION}" "torchaudio==${TORCH_VERSION}" \
+        --index-url "${TORCH_INDEX_URL}"; \
+    fi
+RUN if [ "${INSTALL_ENGINE}" = "1" ]; then pip install ./engine; fi
+
+# Service. ROOT_DIR của app = /app, nên templates/, static/, docs/, llms.txt,
+# AGENTS.md phải nằm cạnh app/.
 COPY pyproject.toml README.md ./
 COPY app ./app
 COPY templates ./templates
@@ -40,15 +51,6 @@ COPY static ./static
 COPY docs ./docs
 COPY llms.txt AGENTS.md ./
 RUN pip install --upgrade pip && pip install .
-
-# Engine (submodule fork INNORIA/Mj-OmniVoice). Chỉ cài khi INSTALL_ENGINE=1.
-# Cài torch CUDA trước để pip không kéo bản torch khác; engine pin torch 2.8.0/cu128.
-COPY engine ./engine
-RUN if [ "${INSTALL_ENGINE}" = "1" ]; then \
-      pip install "torch==${TORCH_VERSION}" "torchaudio==${TORCH_VERSION}" \
-        --index-url "${TORCH_INDEX_URL}" && \
-      pip install ./engine; \
-    fi
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin mojo \
     && mkdir -p /data \

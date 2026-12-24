@@ -116,6 +116,12 @@ jobs:
             if curl -fsS --max-time 5 http://127.0.0.1:8000/readyz >/dev/null 2>&1; then
               echo "Mojo TTS is ready (attempt $i)"
               docker compose -f docker-compose.yml ps
+              # Dọn image cũ của service (mỗi bản ~13GB) để không đầy ổ đĩa.
+              docker image ls --format '{{.Repository}}:{{.Tag}} {{.ID}}' \
+                | awk -v keep="ghcr.io/innoria/mojo-live-tts:$TAG" \
+                    '$1 ~ /^ghcr.io\/innoria\/mojo-live-tts:/ && $1 != keep {print $2}' \
+                | sort -u | xargs -r docker rmi >/dev/null 2>&1 || true
+              docker image prune -f >/dev/null 2>&1 || true
               exit 0
             fi
             sleep 5
