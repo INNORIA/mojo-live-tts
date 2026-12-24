@@ -119,7 +119,7 @@ Native `POST /v1/tts`:
   "response_format": "mp3",
   "speed": 1.0,
   "duration": null,
-  "options": {"num_step": 32, "guidance_scale": 2.0, "denoise": true, "normalize_text": false}
+  "options": {"num_step": 32, "guidance_scale": 2.0, "denoise": true, "normalize_text": true}
 }
 ```
 
@@ -142,6 +142,8 @@ Native `POST /v1/tts`:
   request không truyền; nếu để trống thì giữ nguyên mặc định engine (32), đảm bảo tương thích ngược.
 - `speed` mặc định lấy từ `MOJO_DEFAULT_SPEED` / cấu hình runtime trên admin khi request không
   truyền; nếu để trống thì là `1.0`. `duration` luôn ưu tiên hơn `speed`.
+- `options.normalize_text` mặc định `true` (chuyển số, ngày, giờ, tỷ lệ, đơn vị sang từ đọc
+  được cho vi/en; giữ nguyên thẻ `[...]`); truyền `false` để đọc nguyên văn.
 
 #### 4.2.1. Streaming `POST /v1/tts/stream`
 

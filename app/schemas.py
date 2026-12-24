@@ -32,7 +32,10 @@ class GenerationOptions(BaseModel):
     audio_chunk_threshold: Optional[float] = Field(None, ge=1.0, le=600.0)
     pad_duration: Optional[float] = Field(None, ge=0.0, le=5.0)
     fade_duration: Optional[float] = Field(None, ge=0.0, le=5.0)
-    normalize_text: bool = Field(False, description="Apply upstream text normalization (numbers, etc.).")
+    normalize_text: Optional[bool] = Field(
+        None,
+        description="Text normalization (numbers, dates, units). Enabled by default; set false to read raw text.",
+    )
 
     def engine_options(self) -> dict[str, Any]:
         data = self.model_dump(exclude_none=True)

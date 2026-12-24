@@ -64,7 +64,14 @@ async def test_runtime_config_defaults_and_persistence(client: httpx.AsyncClient
 
     job = build_native_job(TTSRequestIn(**payload), settings=services.settings, source="test")
     assert job.options["num_step"] == 16
+    assert "normalize_text" not in job.options
     assert job.speed == 1.1
+    job_raw = build_native_job(
+        TTSRequestIn(**{**payload, "options": {"normalize_text": False}}),
+        settings=services.settings,
+        source="test",
+    )
+    assert job_raw.options["normalize_text"] is False
     job2 = build_native_job(
         TTSRequestIn(**{**payload, "options": {"num_step": 24}, "speed": 1.0}),
         settings=services.settings,

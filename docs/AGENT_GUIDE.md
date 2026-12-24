@@ -189,7 +189,7 @@ tùy chọn `Idempotency-Key: <chuỗi ≤ 200 ký tự>`.
   "language": "vi",
   "response_format": "mp3",
   "speed": 1.0,
-  "options": {"num_step": 32, "guidance_scale": 2.0, "denoise": true, "normalize_text": false}
+  "options": {"num_step": 32, "guidance_scale": 2.0, "denoise": true, "normalize_text": true}
 }
 ```
 
@@ -291,7 +291,7 @@ Tất cả tùy chọn; bỏ trống = mặc định upstream. Giá trị ngoài
 | `audio_chunk_threshold` | 1..600 | — | Ngưỡng chia chunk. |
 | `pad_duration` | 0..5 | — | Đệm đầu/cuối (giây). |
 | `fade_duration` | 0..5 | — | Fade (giây). |
-| `normalize_text` | bool | false | Chuẩn hóa text upstream (số, ngày…). Chỉ nên bật cho en/zh; có thể cần extra `[tn]` của engine. |
+| `normalize_text` | bool | true | Chuẩn hóa số, ngày, giờ, tỷ lệ, đơn vị và viết tắt sang từ đọc được (vi/en); giữ nguyên thẻ `[...]`. Đặt `false` để đọc nguyên văn. |
 
 Khuyến nghị: chỉ dùng `options` khi cần; với text dài hãy thử `num_step` thấp hơn hoặc
 `audio_chunk_duration` để tránh timeout.
@@ -630,8 +630,8 @@ sàng và key còn hiệu lực; nếu `/readyz` trả 503, chờ và retry vớ
 8. **Không log API key**; lưu trong secret manager/biến môi trường. Nếu lộ, nhờ admin rotate.
 9. **Dùng `X-Mojo-Request-Id`/`error.request_id`** khi debug hoặc báo lỗi; admin tra được qua
    `/admin` → Requests hoặc `GET /api/admin/requests/{id}`.
-10. **Với text có ký hiệu điều khiển** (ví dụ `[laughter]`), gửi nguyên văn; cân nhắc
-    `options.normalize_text=true` cho tiếng Anh/Trung có số/ngày.
+10. **Với text có ký hiệu điều khiển** (ví dụ `[laughter]`), gửi nguyên văn; chuẩn hóa số/ngày
+    bật mặc định cho vi/en, dùng `options.normalize_text=false` nếu cần đọc nguyên văn.
 
 ## 10. Khắc phục sự cố nhanh
 

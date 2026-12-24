@@ -567,7 +567,7 @@
     if (guidance !== "") options.guidance_scale = Number(guidance);
     const tShift = els.optTShift.value.trim();
     if (tShift !== "") options.t_shift = Number(tShift);
-    if (els.optNormalize.checked) options.normalize_text = true;
+    if (!els.optNormalize.checked) options.normalize_text = false;
     if (!els.optDenoise.checked) options.denoise = false;
     if (Object.keys(options).length) payload.options = options;
 
