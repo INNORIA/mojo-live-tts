@@ -2313,7 +2313,7 @@
       els.rcLlmUrl.value = c.llm_external_base_url || "";
       els.rcAsrModel.value = c.asr_model || "";
       els.rcLlmUtil.value = c.llm_gpu_utilization !== undefined ? c.llm_gpu_utilization : 0.55;
-      els.rcAsrUtil.value = c.asr_gpu_utilization !== undefined ? c.asr_gpu_utilization : 0.16;
+      els.rcAsrUtil.value = c.asr_gpu_utilization !== undefined ? c.asr_gpu_utilization : 0.32;
       els.rcNumStep.value = c.default_num_step === null || c.default_num_step === undefined ? "" : c.default_num_step;
       const deployReady = !!(data.deploy || {}).configured;
       els.rcStatus.textContent = deployReady ? "GitHub Actions: sẵn sàng" : "Chưa cấu hình deploy token";

@@ -29,7 +29,7 @@ on:
         description: "GPU memory utilization cho mojo-asr"
         type: string
         required: false
-        default: "0.16"
+        default: "0.32"
       requested_by:
         description: "Người yêu cầu (audit)"
         type: string

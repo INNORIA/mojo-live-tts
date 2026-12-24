@@ -42,7 +42,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "llm_external_base_url": "",
     "asr_model": "CohereLabs/cohere-transcribe-2.0-vllm",
     "llm_gpu_utilization": 0.55,
-    "asr_gpu_utilization": 0.16,
+    "asr_gpu_utilization": 0.32,
     "default_num_step": None,
 }
 
