@@ -651,7 +651,7 @@ class VoiceCatalog:
         accents: Counter[tuple[Optional[str], Optional[str]]] = Counter()
         styles: Counter[str] = Counter()
         tags: Counter[str] = Counter()
-        asr_ready = self.engine_manager.asr_available
+        asr_ready = self.engine_manager.asr_available or internal_asr_available(self.settings)
         cloneable = 0
         for row in rows:
             if row.language_primary:

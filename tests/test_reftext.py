@@ -47,6 +47,9 @@ async def test_internal_asr_unlocks_transcriptless_voice(tmp_path) -> None:
             assert r.status_code == 200
             assert r.json()["cloneable"] is True
 
+            facets = (await client.get("/v1/voices/facets")).json()
+            assert facets["cloneable"] == 3
+
             r = await client.post(
                 "/v1/tts",
                 json={
