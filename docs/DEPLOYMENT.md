@@ -183,8 +183,9 @@ Lưu ý vận hành:
   name `mojo-live-tts`), `mojo-asr` (port nội bộ 8002, image
   `vllm/vllm-openai:cohere-asr-v2`, `--gpu-memory-utilization` mặc định `0.16`), `mojo-llm`
   (port nội bộ 8000, `--gpu-memory-utilization` mặc định `0.55`). Cả ba join network ngoài
-  `mojo-gpu_default` với alias tương ứng; dùng chung cache HF `/opt/mojo-gpu_hf_cache`.
-  Nếu network chưa tồn tại: `docker network create mojo-gpu_default`.
+  `mojo-gpu_default` với alias tương ứng; dùng chung cache HF `/opt/mojo-gpu_hf_cache`
+  (cần `sudo chmod -R a+rwX /opt/mojo-gpu_hf_cache` vì `mojo-tts` chạy với uid 10001,
+  còn vLLM chạy root). Nếu network chưa tồn tại: `docker network create mojo-gpu_default`.
 - Stack `/opt/mojo-gpu` chỉ giữ `gateway`, `cloudflared`, `searxng`; gateway trỏ
   `STT_BASE_URL=http://mojo-asr:8002/v1`, `LLM_BASE_URL=http://mojo-llm:8000/v1`,
   `TTS_BASE_URL=http://mojo-tts:8000/v1` với `TTS_MODEL=mojo-tts-1`, đồng thời ngừng các
