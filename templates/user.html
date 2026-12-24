@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Mojo Studio — Mojo TTS</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body>
+<script>
+  window.MOJO_CONFIG = {
+    version: {{ version | tojson }},
+    modelId: {{ model_id | tojson }},
+    maxTextChars: {{ max_text_chars | tojson }},
+    defaultFormat: {{ default_format | tojson }},
+    validFormats: {{ valid_formats | tojson }},
+    docsEnabled: {{ docs_enabled | tojson }}
+  };
+</script>
+
+<!-- ============================== Đăng nhập ============================== -->
+<section id="auth-view" class="auth-wrap" hidden>
+  <div class="auth-card">
+    <div class="brand">
+      <span class="brand-mark">M</span>
+      <span>Mojo TTS <small>Studio</small></span>
+    </div>
+    <h1>Xưởng giọng nói Mojo</h1>
+    <p class="sub">Nhập API key được quản trị viên cấp để bắt đầu tạo giọng nói, nghe thử và theo dõi hạn mức của bạn.</p>
+    <form id="login-form" autocomplete="off">
+      <label class="field">
+        API key
+        <input type="password" id="login-key" name="api_key" placeholder="mjk_..." autocomplete="off" spellcheck="false" required>
+      </label>
+      <div id="login-error" class="alert error" hidden></div>
+      <button type="submit" class="btn btn-primary btn-lg btn-block" id="login-submit">Vào Studio</button>
+    </form>
+    <div class="auth-foot">
+      <span>Chưa có key? Liên hệ quản trị viên.</span>
+      <span>
+        <a href="/admin">Trang quản trị</a>
+        {% if docs_enabled %} · <a href="/docs">API docs</a>{% endif %}
+        · <a href="/agent-guide.md">Agent guide</a>
+      </span>
+    </div>
+  </div>
+</section>
+
+<!-- ================================= Ứng dụng ================================= -->
+<div id="app-view" hidden>
+  <header class="topbar">
+    <a class="brand" href="/">
+      <span class="brand-mark">M</span>
+      <span>Mojo TTS <small>Studio</small></span>
+    </a>
+    <div class="topbar-spacer"></div>
+    <div class="topbar-meta">
+      <span id="engine-badge" class="badge">engine</span>
+      <span id="key-chip" class="badge accent" title="API key đang dùng">—</span>
+      <button id="logout-btn" class="btn btn-sm">Đăng xuất</button>
+    </div>
+  </header>
+
+  <main class="page">
+    <div class="studio-grid">
+      <!-- ------------------------------------------------ Cột trái: Studio -->
+      <section class="card" id="studio-card">
+        <div class="card-title">
+          <h3>Tạo giọng nói</h3>
+          <span class="badge" id="model-badge">{{ model_id }}</span>
+        </div>
+
+        <div class="mode-tabs" role="tablist" aria-label="Chế độ tạo giọng">
+          <button type="button" class="mode-tab active" data-mode="clone" role="tab">Clone giọng</button>
+          <button type="button" class="mode-tab" data-mode="design" role="tab">Thiết kế giọng</button>
+          <button type="button" class="mode-tab" data-mode="auto" role="tab">Tự động</button>
+        </div>
+
+        <!-- Clone: chọn giọng từ catalog -->
+        <div id="mode-clone" class="mode-panel">
+          <div id="selected-voice" class="selected-voice" hidden>
+            <div class="voice-avatar" id="selected-voice-avatar">V</div>
+            <div class="voice-main">
+              <div class="voice-name" id="selected-voice-name"></div>
+              <div class="voice-sub" id="selected-voice-sub"></div>
+            </div>
+            <button type="button" class="btn btn-sm icon-btn" id="selected-voice-play" title="Nghe thử giọng mẫu">▶</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="selected-voice-clear" title="Bỏ chọn">✕</button>
+          </div>
+
+          <div class="voice-picker">
+            <div class="row row-wrap">
+              <div class="grow">
+                <input type="search" id="voice-search" placeholder="Tìm giọng: tên, ngôn ngữ, phong cách…" autocomplete="off">
+              </div>
+              <select id="voice-language" aria-label="Lọc theo ngôn ngữ" style="width:auto;min-width:120px">
+                <option value="">Mọi ngôn ngữ</option>
+              </select>
+              <select id="voice-gender" aria-label="Lọc theo giới tính" style="width:auto;min-width:110px">
+                <option value="">Mọi giới tính</option>
+                <option value="female">Nữ</option>
+                <option value="male">Nam</option>
+              </select>
+            </div>
+            <div class="row row-between small muted" style="margin-top:8px">
+              <span id="voice-count">Đang tải catalog giọng…</span>
+              <span class="badge" id="cloneable-badge" hidden>chỉ giọng clone được</span>
+            </div>
+            <div class="voice-results" id="voice-results"></div>
+            <button type="button" class="btn btn-sm btn-block" id="voice-load-more" hidden style="margin-top:8px">Tải thêm giọng</button>
+          </div>
+        </div>
+
+        <!-- Design: mô tả giọng bằng lời -->
+        <div id="mode-design" class="mode-panel" hidden>
+          <label class="field">
+            Mô tả giọng bạn muốn
+            <textarea id="instruct" maxlength="500" placeholder="Ví dụ: Giọng nữ trẻ miền Bắc, ấm áp, kể chuyện chậm rãi, có chút thì thầm…"></textarea>
+          </label>
+          <p class="small muted" style="margin-top:6px">Mô tả bằng tiếng Anh hoặc tiếng Việt: giới tính, độ tuổi, chất giọng, cảm xúc, tốc độ.</p>
+        </div>
+
+        <!-- Auto -->
+        <div id="mode-auto" class="mode-panel" hidden>
+          <div class="alert">
+            Chế độ <strong>tự động</strong>: OmniVoice tự chọn giọng phù hợp với văn bản và ngôn ngữ. Không cần chọn giọng hay mô tả.
+          </div>
+        </div>
+
+        <hr class="sep">
+
+        <label class="field">
+          Nội dung cần đọc
+          <textarea id="text" rows="6" placeholder="Nhập văn bản tại đây… Hỗ trợ ký hiệu điều khiển như [laughter], chuyển ngôn ngữ trong câu."></textarea>
+        </label>
+        <div class="row row-between" style="margin-top:4px">
+          <span class="small muted">Mẹo: Ctrl/⌘ + Enter để tạo nhanh.</span>
+          <span class="counter" id="char-counter">0 / 0</span>
+        </div>
+
+        <div class="grid-3" style="margin-top:12px">
+          <label class="field">
+            Ngôn ngữ
+            <select id="language">
+              <option value="">Tự động</option>
+              <option value="vi">Tiếng Việt (vi)</option>
+              <option value="en">English (en)</option>
+              <option value="zh">中文 (zh)</option>
+              <option value="ja">日本語 (ja)</option>
+              <option value="ko">한국어 (ko)</option>
+              <option value="fr">Français (fr)</option>
+              <option value="de">Deutsch (de)</option>
+              <option value="es">Español (es)</option>
+            </select>
+          </label>
+          <label class="field">
+            Định dạng audio
+            <select id="response-format">
+              {% for fmt in valid_formats %}
+              <option value="{{ fmt }}" {% if fmt == default_format %}selected{% endif %}>{{ fmt | upper }}</option>
+              {% endfor %}
+            </select>
+          </label>
+          <label class="field">
+            Tốc độ đọc: <span id="speed-value">1.00×</span>
+            <input type="range" id="speed" min="0.5" max="1.5" step="0.05" value="1.0" style="margin-top:8px">
+          </label>
+        </div>
+
+        <div class="row row-wrap" style="margin-top:12px;gap:16px">
+          <label class="checkbox-row">
+            <input type="checkbox" id="use-duration">
+            Chỉ định thời lượng (giây)
+          </label>
+          <input type="number" id="duration" min="0.5" max="300" step="0.5" value="10" disabled style="width:110px">
+          <span class="small muted">Thời lượng sẽ được ưu tiên hơn tốc độ.</span>
+        </div>
+
+        <details class="advanced" style="margin-top:12px">
+          <summary>Tuỳ chọn nâng cao (OmniVoice)</summary>
+          <div class="grid-3">
+            <label class="field">
+              num_step
+              <input type="number" id="opt-num-step" min="1" max="200" step="1" placeholder="32">
+            </label>
+            <label class="field">
+              guidance_scale
+              <input type="number" id="opt-guidance" min="0" max="20" step="0.1" placeholder="2.0">
+            </label>
+            <label class="field">
+              t_shift
+              <input type="number" id="opt-t-shift" min="0" max="2" step="0.01" placeholder="0.1">
+            </label>
+          </div>
+          <div class="row row-wrap" style="margin-top:10px;gap:16px">
+            <label class="checkbox-row"><input type="checkbox" id="opt-normalize"> Chuẩn hoá văn bản (normalize_text)</label>
+            <label class="checkbox-row"><input type="checkbox" id="opt-denoise" checked> Khử nhiễu giọng mẫu (denoise)</label>
+          </div>
+          <p class="small muted" style="margin-top:8px">Để trống ô số để dùng mặc định của model. Giảm <code>num_step</code> cho nhanh hơn.</p>
+        </details>
+
+        <div class="row row-wrap" style="margin-top:16px">
+          <button type="button" class="btn btn-primary btn-lg" id="generate-btn">
+            <span id="generate-icon">♪</span>
+            <span id="generate-label">Tạo giọng nói</span>
+          </button>
+          <button type="button" class="btn" id="clear-form-btn">Xoá nội dung</button>
+          <span class="small muted" id="generate-hint">Audio trả về ngay khi tổng hợp xong.</span>
+        </div>
+
+        <div id="tts-error" class="alert error" style="margin-top:12px" hidden></div>
+
+        <div id="result-panel" class="result-panel" hidden>
+          <div class="audio-shell">
+            <div class="row row-between row-wrap">
+              <strong>Kết quả</strong>
+              <div class="row" style="gap:6px">
+                <button type="button" class="btn btn-sm" id="result-download">⬇ Tải audio</button>
+                <button type="button" class="btn btn-sm btn-ghost" id="result-close">Đóng</button>
+              </div>
+            </div>
+            <audio id="result-audio" controls preload="auto"></audio>
+            <div class="meta-grid" id="result-meta"></div>
+            <div class="small muted" id="result-sub"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ------------------------------------------------ Cột phải: Hạn mức + lịch sử -->
+      <aside style="display:flex;flex-direction:column;gap:16px">
+        <section class="card" id="quota-card">
+          <div class="card-title">
+            <h3>Hạn mức &amp; sử dụng</h3>
+            <span class="badge" id="quota-badge">—</span>
+          </div>
+          <div class="small muted" id="quota-label">Hạn mức ký tự tháng này</div>
+          <div class="quota-bar" id="quota-bar"><span id="quota-fill" style="width:0%"></span></div>
+          <div class="row row-between small muted">
+            <span id="quota-used">—</span>
+            <span id="quota-reset"></span>
+          </div>
+          <hr class="sep">
+          <div class="stat-row">
+            <div class="stat"><div class="k">Yêu cầu tháng này</div><div class="v" id="stat-month-requests">—</div></div>
+            <div class="stat"><div class="k">Ký tự tháng này</div><div class="v" id="stat-month-chars">—</div></div>
+            <div class="stat"><div class="k">Tổng yêu cầu</div><div class="v" id="stat-total-requests">—</div></div>
+            <div class="stat"><div class="k">Tổng audio</div><div class="v" id="stat-audio-seconds">—</div></div>
+          </div>
+          <hr class="sep">
+          <div class="row row-between small">
+            <span class="muted">Rate limit (60 giây)</span>
+            <span id="rate-limit-text" class="mono">—</span>
+          </div>
+          <div class="row row-between small" style="margin-top:4px">
+            <span class="muted">Key</span>
+            <span id="key-meta" class="mono">—</span>
+          </div>
+          <div class="row row-between small" style="margin-top:4px">
+            <span class="muted">Hết hạn key</span>
+            <span id="key-expiry" class="mono">—</span>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-title">
+            <h3>Lịch sử gần đây</h3>
+            <button type="button" class="btn btn-sm btn-ghost" id="history-refresh" title="Làm mới">↻</button>
+          </div>
+          <div id="history-list"></div>
+          <button type="button" class="btn btn-sm btn-block" id="history-more" hidden style="margin-top:10px">Xem thêm</button>
+        </section>
+
+        <section class="card">
+          <div class="card-title"><h3>Dùng bằng API</h3></div>
+          <p class="small muted" style="margin-bottom:8px">Gọi trực tiếp từ code hoặc agent bằng chính API key này:</p>
+          <pre class="code" id="curl-example">curl -X POST {{ public_base or '' }}/v1/tts \
+  -H "Authorization: Bearer mjk_..." \
+  -H "Content-Type: application/json" \
+  -d '{"text":"Xin chào","voice_id":"...","response_format":"mp3"}' \
+  --output out.mp3</pre>
+          <div class="row" style="margin-top:8px;gap:6px">
+            <button type="button" class="btn btn-sm" id="copy-curl">Sao chép lệnh</button>
+            <a class="btn btn-sm" href="/agent-guide.md" target="_blank" rel="noopener">Agent guide</a>
+            {% if docs_enabled %}<a class="btn btn-sm" href="/docs" target="_blank" rel="noopener">Swagger</a>{% endif %}
+          </div>
+        </section>
+      </aside>
+    </div>
+  </main>
+</div>
+
+<div id="toast-stack" class="toast-stack"></div>
+<script src="/static/common.js?v={{ version }}"></script>
+<script src="/static/user.js?v={{ version }}"></script>
+</body>
+</html>

@@ -1,0 +1,614 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>Quản trị — Mojo TTS</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/app.css?v={{ version }}">
+</head>
+<body>
+<script>
+  window.MOJO_CONFIG = {
+    version: {{ version | tojson }},
+    modelId: {{ model_id | tojson }},
+    maxTextChars: {{ max_text_chars | tojson }},
+    defaultFormat: {{ default_format | tojson }},
+    validFormats: {{ valid_formats | tojson }},
+    docsEnabled: {{ docs_enabled | tojson }},
+    publicBase: {{ public_base | tojson }}
+  };
+</script>
+
+<!-- ============================== Đăng nhập ============================== -->
+<section id="auth-view" class="auth-wrap" hidden>
+  <div class="auth-card">
+    <div class="brand">
+      <span class="brand-mark">M</span>
+      <span>Mojo TTS <small>Admin</small></span>
+    </div>
+    <h1>Bảng quản trị</h1>
+    <p class="sub">Đăng nhập bằng tài khoản quản trị để cấp API key, theo dõi hoạt động và giám sát engine.</p>
+    <form id="login-form" autocomplete="off">
+      <label class="field">
+        Tên đăng nhập
+        <input type="text" id="login-username" name="username" autocomplete="username" spellcheck="false" required>
+      </label>
+      <label class="field">
+        Mật khẩu
+        <input type="password" id="login-password" name="password" autocomplete="current-password" required>
+      </label>
+      <div id="login-error" class="alert error" hidden></div>
+      <button type="submit" class="btn btn-primary btn-lg btn-block" id="login-submit">Đăng nhập</button>
+    </form>
+    <div class="auth-foot">
+      <span>Dành cho quản trị viên hệ thống.</span>
+      <span>
+        <a href="/">Mojo Studio</a>
+        {% if docs_enabled %} · <a href="/docs">API docs</a>{% endif %}
+        · <a href="/agent-guide.md">Agent guide</a>
+      </span>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== Ứng dụng ============================== -->
+<div id="app-view" hidden>
+  <header class="topbar">
+    <a class="brand" href="/admin">
+      <span class="brand-mark">M</span>
+      <span>Mojo TTS <small>Admin</small></span>
+    </a>
+    <div class="topbar-spacer"></div>
+    <div class="topbar-meta">
+      <span id="engine-badge" class="badge">engine</span>
+      <span id="admin-chip" class="badge accent">—</span>
+      <a class="btn btn-sm" href="/" target="_blank" rel="noopener">Mojo Studio ↗</a>
+      <button type="button" id="logout-btn" class="btn btn-sm">Đăng xuất</button>
+    </div>
+  </header>
+
+  <div class="admin-shell">
+    <!-- ------------------------------------------------------------ Sidebar -->
+    <nav class="sidebar" id="sidebar" aria-label="Điều hướng quản trị">
+      <div class="nav-group">Giám sát</div>
+      <button type="button" class="nav-btn active" data-tab="overview"><span class="nav-icon">◈</span> Tổng quan</button>
+      <button type="button" class="nav-btn" data-tab="requests"><span class="nav-icon">▤</span> Yêu cầu</button>
+      <button type="button" class="nav-btn" data-tab="audit"><span class="nav-icon">≣</span> Nhật ký</button>
+
+      <div class="nav-group">Quản lý</div>
+      <button type="button" class="nav-btn" data-tab="keys"><span class="nav-icon">⚿</span> API Keys</button>
+      <button type="button" class="nav-btn" data-tab="voices"><span class="nav-icon">♫</span> Giọng nói</button>
+
+      <div class="nav-group">Công cụ</div>
+      <button type="button" class="nav-btn" data-tab="playground"><span class="nav-icon">▶</span> Playground</button>
+      <button type="button" class="nav-btn" data-tab="system"><span class="nav-icon">⚙</span> Hệ thống</button>
+
+      <div class="nav-group">Tài liệu</div>
+      <a class="nav-btn" href="/agent-guide.md" target="_blank" rel="noopener"><span class="nav-icon">✎</span> Agent guide</a>
+      <a class="nav-btn" href="/llms.txt" target="_blank" rel="noopener"><span class="nav-icon">⌘</span> llms.txt</a>
+      {% if docs_enabled %}
+      <a class="nav-btn" href="/docs" target="_blank" rel="noopener"><span class="nav-icon">{ }</span> Swagger UI</a>
+      {% endif %}
+    </nav>
+
+    <!-- --------------------------------------------------------------- Main -->
+    <main class="admin-main">
+
+      <!-- ======================================================== Tổng quan -->
+      <section id="tab-overview" class="tab-panel">
+        <div class="admin-head">
+          <div>
+            <h2>Tổng quan hoạt động</h2>
+            <p class="small muted" id="overview-sub">Đang tải…</p>
+          </div>
+          <div class="row">
+            <select id="overview-days" aria-label="Khoảng thời gian" style="width:auto">
+              <option value="7">7 ngày</option>
+              <option value="14" selected>14 ngày</option>
+              <option value="30">30 ngày</option>
+              <option value="90">90 ngày</option>
+            </select>
+            <button type="button" class="btn btn-sm" id="overview-refresh">↻ Làm mới</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="overview-kpis">
+          <div class="kpi"><div class="k">Yêu cầu</div><div class="v">—</div><div class="s"></div></div>
+        </div>
+
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-title">
+              <h3>Yêu cầu theo ngày (UTC)</h3>
+              <div class="legend">
+                <span><span class="swatch" style="background:#34d399"></span>Thành công</span>
+                <span><span class="swatch" style="background:#f87171"></span>Lỗi</span>
+              </div>
+            </div>
+            <div class="chart-box"><canvas id="overview-chart"></canvas></div>
+            <p class="small muted" id="overview-chart-hint" style="margin-top:6px">Di chuột lên biểu đồ để xem chi tiết từng ngày.</p>
+          </div>
+          <div class="card">
+            <div class="card-title"><h3>Phân bổ</h3></div>
+            <div class="section-title">Theo chế độ</div>
+            <div class="progress-list" id="overview-by-mode"></div>
+            <hr class="sep">
+            <div class="section-title">Theo định dạng</div>
+            <div class="progress-list" id="overview-by-format"></div>
+            <hr class="sep">
+            <div class="section-title">Theo nguồn</div>
+            <div class="progress-list" id="overview-by-source"></div>
+          </div>
+        </div>
+
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-title"><h3>Giọng nói được dùng nhiều nhất</h3></div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Giọng</th><th class="num">Yêu cầu</th><th class="num">Ký tự</th><th class="num">Audio</th></tr>
+                </thead>
+                <tbody id="overview-top-voices"></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-title"><h3>API key hoạt động nhiều nhất</h3></div>
+            <div class="table-wrap">
+              <table class="table">
+                <thead>
+                  <tr><th>Key</th><th class="num">Yêu cầu</th><th class="num">Lỗi</th><th class="num">Ký tự</th></tr>
+                </thead>
+                <tbody id="overview-top-keys"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-title">
+            <h3>Yêu cầu gần đây</h3>
+            <button type="button" class="btn btn-sm" data-goto-tab="requests">Xem tất cả →</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>Thời gian</th><th>Key</th><th>Chế độ</th><th>Giọng / mô tả</th><th>Nội dung</th><th class="num">Ký tự</th><th>Định dạng</th><th>Trạng thái</th><th></th></tr>
+              </thead>
+              <tbody id="overview-recent"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-title"><h3>Lỗi gần đây</h3></div>
+            <div id="overview-errors"></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><h3>Trạng thái hệ thống</h3></div>
+            <div id="overview-status"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================================================ Keys -->
+      <section id="tab-keys" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>API Keys</h2>
+            <p class="small muted">Cấp, xem, sửa, xoay vòng và thu hồi API key. Secret chỉ hiển thị một lần khi tạo/xoay.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="keys-refresh">↻ Làm mới</button>
+            <button type="button" class="btn btn-primary" id="keys-create-btn">+ Cấp key mới</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="filters">
+            <label class="field wide">
+              Tìm kiếm
+              <input type="search" id="keys-q" placeholder="Tên, prefix, ghi chú, id…" autocomplete="off">
+            </label>
+            <label class="field" style="flex:0 1 160px">
+              Trạng thái
+              <select id="keys-status">
+                <option value="">Tất cả</option>
+                <option value="active">Hoạt động</option>
+                <option value="revoked">Đã thu hồi</option>
+                <option value="expired">Hết hạn</option>
+              </select>
+            </label>
+            <button type="button" class="btn" id="keys-filter-btn">Lọc</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Tên</th>
+                  <th>Key</th>
+                  <th>Trạng thái</th>
+                  <th class="num">RPM</th>
+                  <th>Hạn mức tháng</th>
+                  <th class="num">Tổng yêu cầu</th>
+                  <th>Hết hạn</th>
+                  <th>Dùng lần cuối</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="keys-tbody"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="keys-pager"></div>
+        </div>
+      </section>
+
+      <!-- ======================================================== Requests -->
+      <section id="tab-requests" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>Yêu cầu TTS</h2>
+            <p class="small muted">Toàn bộ yêu cầu tổng hợp giọng nói từ mọi nguồn: API, Studio, playground.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="req-refresh">↻ Làm mới</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="filters">
+            <label class="field">
+              Trạng thái
+              <select id="req-status">
+                <option value="">Tất cả</option>
+                <option value="succeeded">Thành công</option>
+                <option value="failed">Lỗi</option>
+                <option value="processing">Đang xử lý</option>
+                <option value="queued">Đang chờ</option>
+              </select>
+            </label>
+            <label class="field">
+              Chế độ
+              <select id="req-mode">
+                <option value="">Tất cả</option>
+                <option value="clone">Clone giọng</option>
+                <option value="design">Thiết kế giọng</option>
+                <option value="auto">Tự động</option>
+              </select>
+            </label>
+            <label class="field">
+              Định dạng
+              <select id="req-format">
+                <option value="">Tất cả</option>
+                {% for fmt in valid_formats %}
+                <option value="{{ fmt }}">{{ fmt | upper }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label class="field">
+              API key
+              <select id="req-key"><option value="">Tất cả</option></select>
+            </label>
+            <label class="field wide">
+              Nội dung chứa
+              <input type="search" id="req-q" placeholder="Tìm trong văn bản…" autocomplete="off">
+            </label>
+            <label class="field" style="flex:0 1 150px">
+              Từ ngày (UTC)
+              <input type="date" id="req-from">
+            </label>
+            <label class="field" style="flex:0 1 150px">
+              Đến ngày (UTC)
+              <input type="date" id="req-to">
+            </label>
+            <button type="button" class="btn btn-primary" id="req-filter-btn">Lọc</button>
+            <button type="button" class="btn" id="req-reset-btn">Đặt lại</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr>
+                  <th>Thời gian</th>
+                  <th>Key</th>
+                  <th>Chế độ</th>
+                  <th>Giọng / mô tả</th>
+                  <th>Nội dung</th>
+                  <th class="num">Ký tự</th>
+                  <th>Định dạng</th>
+                  <th class="num">Audio</th>
+                  <th class="num">Xử lý</th>
+                  <th>Trạng thái</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody id="req-tbody"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="req-pager"></div>
+        </div>
+      </section>
+
+      <!-- =========================================================== Voices -->
+      <section id="tab-voices" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>Catalog giọng nói</h2>
+            <p class="small muted">Đồng bộ danh mục giọng từ nguồn S3. Dữ liệu giọng mẫu được lưu đệm khi người dùng nghe thử hoặc clone.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="voices-refresh">↻ Làm mới</button>
+            <button type="button" class="btn btn-primary" id="voices-sync-btn">⟳ Đồng bộ ngay</button>
+            <button type="button" class="btn" id="voices-force-btn" title="Bỏ qua ETag và tải lại toàn bộ catalog">Đồng bộ lại toàn bộ</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="voices-kpis"></div>
+
+        <div class="card" style="margin-bottom:16px">
+          <div class="card-title"><h3>Thông tin đồng bộ</h3></div>
+          <div class="kv" id="voices-info"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><h3>Lịch sử đồng bộ</h3></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>Thời gian</th><th>Kích hoạt bởi</th><th>Kết quả</th><th class="num">Giọng</th><th>Ghi chú</th><th class="num">Thời lượng</th><th>Nguồn</th><th>Lỗi</th></tr>
+              </thead>
+              <tbody id="voices-runs"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ======================================================== Playground -->
+      <section id="tab-playground" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>Playground</h2>
+            <p class="small muted">Thử nghiệm tổng hợp giọng nói bằng phiên quản trị. Không tính vào hạn mức của API key nào.</p>
+          </div>
+        </div>
+
+        <div class="studio-grid">
+          <section class="card">
+            <div class="grid-3">
+              <label class="field">
+                Chế độ
+                <select id="pg-mode">
+                  <option value="clone">Clone giọng (voice_id)</option>
+                  <option value="design">Thiết kế giọng (instruct)</option>
+                  <option value="auto">Tự động</option>
+                </select>
+              </label>
+              <label class="field" id="pg-voice-field">
+                Voice ID
+                <input type="text" id="pg-voice-id" list="pg-voice-list" placeholder="Chọn hoặc dán voice_id" autocomplete="off" spellcheck="false">
+                <datalist id="pg-voice-list"></datalist>
+              </label>
+              <label class="field" id="pg-instruct-field" hidden>
+                Mô tả giọng (instruct)
+                <input type="text" id="pg-instruct" maxlength="500" placeholder="Ví dụ: Giọng nam trầm miền Bắc, kể chuyện chậm rãi" autocomplete="off">
+              </label>
+            </div>
+
+            <label class="field" style="margin-top:12px">
+              Nội dung
+              <textarea id="pg-text" rows="5" placeholder="Nhập văn bản cần đọc…">Xin chào, đây là Mojo TTS. Hệ thống tổng hợp giọng nói đa ngôn ngữ trên nền OmniVoice.</textarea>
+            </label>
+            <div class="row row-between" style="margin-top:4px">
+              <span class="small muted" id="pg-voice-hint">Chọn một giọng clone được từ catalog bên dưới.</span>
+              <span class="counter" id="pg-counter">0 / 0</span>
+            </div>
+
+            <div class="grid-3" style="margin-top:12px">
+              <label class="field">
+                Ngôn ngữ
+                <select id="pg-language">
+                  <option value="">Tự động</option>
+                  <option value="vi">Tiếng Việt (vi)</option>
+                  <option value="en">English (en)</option>
+                  <option value="zh">中文 (zh)</option>
+                  <option value="ja">日本語 (ja)</option>
+                  <option value="ko">한국어 (ko)</option>
+                  <option value="fr">Français (fr)</option>
+                  <option value="de">Deutsch (de)</option>
+                  <option value="es">Español (es)</option>
+                </select>
+              </label>
+              <label class="field">
+                Định dạng
+                <select id="pg-format">
+                  {% for fmt in valid_formats %}
+                  <option value="{{ fmt }}" {% if fmt == default_format %}selected{% endif %}>{{ fmt | upper }}</option>
+                  {% endfor %}
+                </select>
+              </label>
+              <label class="field">
+                Tốc độ: <span id="pg-speed-value">1.00×</span>
+                <input type="range" id="pg-speed" min="0.5" max="1.5" step="0.05" value="1.0" style="margin-top:8px">
+              </label>
+            </div>
+
+            <div class="row row-wrap" style="margin-top:12px;gap:14px">
+              <label class="field" style="flex:0 0 150px">
+                num_step (tuỳ chọn)
+                <input type="number" id="pg-num-step" min="1" max="200" step="1" placeholder="32">
+              </label>
+              <label class="field" style="flex:0 0 150px">
+                guidance_scale
+                <input type="number" id="pg-guidance" min="0" max="20" step="0.1" placeholder="2.0">
+              </label>
+              <label class="field" style="flex:0 0 150px">
+                duration (giây)
+                <input type="number" id="pg-duration" min="0.5" max="300" step="0.5" placeholder="không đặt">
+              </label>
+            </div>
+
+            <div class="row row-wrap" style="margin-top:14px">
+              <button type="button" class="btn btn-primary btn-lg" id="pg-run-btn">
+                <span id="pg-run-icon">♪</span><span id="pg-run-label">Tổng hợp thử</span>
+              </button>
+              <span class="small muted" id="pg-hint">Không áp dụng rate limit hay hạn mức.</span>
+            </div>
+            <div id="pg-error" class="alert error" style="margin-top:12px" hidden></div>
+
+            <div id="pg-result" class="result-panel" hidden>
+              <div class="audio-shell">
+                <div class="row row-between row-wrap">
+                  <strong>Kết quả</strong>
+                  <div class="row" style="gap:6px">
+                    <button type="button" class="btn btn-sm" id="pg-download">⬇ Tải audio</button>
+                    <button type="button" class="btn btn-sm btn-ghost" id="pg-close">Đóng</button>
+                  </div>
+                </div>
+                <audio id="pg-audio" controls preload="auto"></audio>
+                <div class="meta-grid" id="pg-meta"></div>
+                <div class="small muted" id="pg-sub"></div>
+              </div>
+            </div>
+          </section>
+
+          <aside class="card">
+            <div class="card-title">
+              <h3>Giọng clone được</h3>
+              <span class="badge" id="pg-voice-count">—</span>
+            </div>
+            <input type="search" id="pg-voice-search" placeholder="Tìm giọng: tên, ngôn ngữ, phong cách…" autocomplete="off">
+            <div class="voice-results" id="pg-voice-results" style="max-height:420px;margin-top:8px"></div>
+            <p class="small muted" style="margin-top:8px">Nhấn vào một giọng để điền voice_id. Nghe thử giọng mẫu bằng nút ▶.</p>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ============================================================ Audit -->
+      <section id="tab-audit" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>Nhật ký kiểm toán</h2>
+            <p class="small muted">Mọi thao tác quản trị và đăng nhập đều được ghi lại.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="audit-refresh">↻ Làm mới</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="filters">
+            <label class="field">
+              Hành động
+              <input type="text" id="audit-action" list="audit-actions" placeholder="ví dụ: key.create" autocomplete="off">
+              <datalist id="audit-actions">
+                <option value="admin.login"></option>
+                <option value="admin.login_failed"></option>
+                <option value="admin.logout"></option>
+                <option value="key.create"></option>
+                <option value="key.update"></option>
+                <option value="key.revoke"></option>
+                <option value="key.rotate"></option>
+                <option value="voices.sync"></option>
+                <option value="engine.reload"></option>
+                <option value="playground.tts"></option>
+                <option value="user.login"></option>
+                <option value="user.logout"></option>
+              </datalist>
+            </label>
+            <label class="field">
+              Actor
+              <input type="text" id="audit-actor" placeholder="admin hoặc key:key_…" autocomplete="off">
+            </label>
+            <label class="field" style="flex:0 1 150px">
+              Số ngày
+              <select id="audit-days">
+                <option value="">Tất cả</option>
+                <option value="1">1 ngày</option>
+                <option value="7">7 ngày</option>
+                <option value="30" selected>30 ngày</option>
+                <option value="90">90 ngày</option>
+                <option value="365">365 ngày</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-primary" id="audit-filter-btn">Lọc</button>
+            <button type="button" class="btn" id="audit-reset-btn">Đặt lại</button>
+          </div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead>
+                <tr><th>Thời gian</th><th>Actor</th><th>Hành động</th><th>Đối tượng</th><th>IP</th><th>Request</th><th>Chi tiết</th></tr>
+              </thead>
+              <tbody id="audit-tbody"></tbody>
+            </table>
+          </div>
+          <div class="pager" id="audit-pager"></div>
+        </div>
+      </section>
+
+      <!-- =========================================================== System -->
+      <section id="tab-system" class="tab-panel" hidden>
+        <div class="admin-head">
+          <div>
+            <h2>Hệ thống &amp; Engine</h2>
+            <p class="small muted">Engine TTS, cơ sở dữ liệu, lưu trữ, tiến trình và cấu hình đang áp dụng.</p>
+          </div>
+          <div class="row">
+            <button type="button" class="btn btn-sm" id="system-refresh">↻ Làm mới</button>
+            <button type="button" class="btn btn-danger" id="engine-reload-btn">⟳ Tải lại engine</button>
+          </div>
+        </div>
+
+        <div class="kpi-grid" id="system-kpis"></div>
+
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-title">
+              <h3>Engine</h3>
+              <span id="system-engine-badge" class="badge">—</span>
+            </div>
+            <div class="kv" id="system-engine"></div>
+            <hr class="sep">
+            <details class="advanced">
+              <summary>Mô tả đầy đủ (JSON)</summary>
+              <pre class="code" id="system-engine-json"></pre>
+            </details>
+          </div>
+          <div class="card">
+            <div class="card-title"><h3>Lưu trữ &amp; tiến trình</h3></div>
+            <div class="kv" id="system-storage"></div>
+          </div>
+        </div>
+
+        <div class="dash-grid">
+          <div class="card">
+            <div class="card-title"><h3>Cơ sở dữ liệu</h3></div>
+            <div class="kv" id="system-db"></div>
+          </div>
+          <div class="card">
+            <div class="card-title"><h3>Catalog giọng nói</h3></div>
+            <div class="kv" id="system-catalog"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title"><h3>Cấu hình đang áp dụng</h3></div>
+          <div class="table-wrap">
+            <table class="table">
+              <thead><tr><th>Biến / tham số</th><th>Giá trị</th></tr></thead>
+              <tbody id="system-settings"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+
+<div id="toast-stack" class="toast-stack"></div>
+<script src="/static/common.js?v={{ version }}"></script>
+<script src="/static/admin.js?v={{ version }}"></script>
+</body>
+</html>

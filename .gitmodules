@@ -1,0 +1,4 @@
+[submodule "engine"]
+	path = engine
+	url = https://github.com/INNORIA/Mj-OmniVoice.git
+	branch = mojo/main

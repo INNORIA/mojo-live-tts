@@ -1,0 +1,110 @@
+# Mojo TTS
+
+> Self-hosted multilingual text-to-speech API powered by OmniVoice (fork INNORIA/Mj-OmniVoice).
+> Native `/v1` API + OpenAI-compatible `/v1/audio/speech`; catalog of 2,689 voices with
+> auto / design / clone modes; API keys with rate limits, monthly character quota, idempotency
+> and full usage metering. Admin web at /admin, user studio at /.
+
+## Essentials
+
+- Base URL: use the server address provided by the operator (e.g. http://localhost:8000).
+- Auth: `Authorization: Bearer mjk_...` (API keys issued in /admin; shown once).
+- Model: `mojo-tts-1` (aliases: `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`).
+- Health: `GET /readyz` (public, 200 = ready), `GET /healthz`.
+- OpenAPI: `/openapi.json` — Swagger UI: `/docs` — Full agent guide: `/agent-guide.md`
+  (also `/AGENTS.md`, repository `docs/AGENT_GUIDE.md`).
+- Errors: always `{"error":{"code","message","type","param","request_id"}}`; every response
+  has `X-Request-Id`. Log `error.code` + `error.request_id`.
+
+## Synthesize speech
+
+- Native: `POST /v1/tts`
+  Body: `{ "text": "...", "voice_id": "<catalog id>", "instruct": null, "language": "vi",
+  "response_format": "mp3", "speed": 1.0, "duration": null, "model": "mojo-tts-1",
+  "options": {} }`
+  - Modes: `clone` = `voice_id`; `design` = `instruct`; `auto` = neither.
+    `voice_id` and `instruct` are mutually exclusive (422). Unknown body fields → 422.
+  - `text`: 1..5000 chars (MOJO_MAX_TEXT_CHARS); `response_format`: mp3 (default), wav,
+    flac, opus, aac, pcm (24 kHz mono s16le); `speed` 0.5..1.5; `duration` 0.5..300 s
+    (overrides speed).
+  - `instruct` (design) must use OmniVoice keywords, e.g.
+    `"female, young adult, moderate pitch, british accent"`. Free-form prose is rejected
+    with `400 engine_rejected_request`.
+- OpenAI-compatible: `POST /v1/audio/speech`
+  Body: `{ "model": "tts-1", "input": "...", "voice": "auto" | "design" | "design:<instruct>"
+  | "<catalog voice_id>", "response_format": "mp3", "speed": 1.0, "instructions": "..." }`
+  (unknown fields ignored).
+- Response: HTTP 200 with raw audio bytes. `Content-Type`: audio/mpeg (mp3), audio/wav,
+  audio/flac, audio/ogg (opus), audio/aac, audio/pcm.
+- Response headers: `X-Mojo-Request-Id`, `X-Mojo-Mode`, `X-Mojo-Audio-Duration-Seconds`,
+  `X-Mojo-Processing-Ms`, `X-Mojo-Queue-Ms`, `X-RateLimit-*`, `X-Mojo-Quota-*`,
+  `Idempotent-Replayed` (true on replay).
+- Idempotency: send `Idempotency-Key: <stable string <=200 chars>`; same key + same payload
+  replays stored audio without re-running engine or charging quota. Same key + different
+  payload → 409 `idempotency_conflict`; in progress → 409 `idempotency_in_progress` (retry
+  after 1s); audio expired → 409 `idempotency_result_unavailable`.
+
+## Voices
+
+- `GET /v1/voices` (public) — query: `q`, `language` (e.g. vi, en), `gender` (male/female),
+  `provider`, `accent`, `tag`, `style`, `cloneable=true`, `sort=recommended|name|popular`,
+  `limit` 1..100 (default 24), `offset`.
+- `GET /v1/voices/facets` — counts for filters.
+- `GET /v1/voices/{voice_id}` — voice detail (`sample.preview_url` = `/v1/voices/{id}/sample`).
+- `GET /v1/voices/{voice_id}/sample` — sample audio (proxied, cached, ETag).
+- Clone a voice only if `cloneable=true`. If `sample.has_transcript=false`, server ASR must be
+  enabled (`MOJO_OMNIVOICE_ENABLE_ASR=1`); otherwise `400 voice_not_cloneable`.
+- Example Vietnamese male voice with transcript: `000ed103-4f38-56bf-a455-76e33ca09484`
+  ("Anh Dũng") — discover voices via the API instead of hard-coding ids.
+
+## Usage & limits
+
+- `GET /v1/me` — key info, all-time/month usage, quota, rate limit, model.
+- `GET /v1/usage/summary?days=14` — summary metrics, daily series, top voices, breakdown by
+  format/mode/source, quota, rate limit.
+- `GET /v1/usage/requests?status=&mode=&format=&voice_id=&days=&limit=&offset=` — request list.
+- `GET /v1/usage/requests/{id}` — detail with text, timings, audio sha256.
+- `GET /v1/usage/requests/{id}/audio` — download stored audio (`?download=true`); 404
+  `audio_not_available` when expired (default retention 14 days).
+- Rate limit: sliding 60s window per key (`MOJO_DEFAULT_RATE_LIMIT_RPM`, default 60).
+  Monthly character quota: UTC calendar month, counts succeeded + in-flight requests.
+  Over limit → 429 (`rate_limit_exceeded` / `quota_exceeded`) with `Retry-After`.
+
+## Error codes (common)
+
+- 400: `engine_rejected_request`, `voice_not_cloneable`, `invalid_request`
+- 401: `unauthenticated`, `invalid_api_key`, `key_revoked`, `key_expired`
+- 403: `csrf_failed` (cookie write endpoints; send `X-CSRF-Token` from `/me`)
+- 404: `model_not_found`, `voice_not_found`, `request_not_found`, `audio_not_available`
+- 409: `idempotency_conflict`, `idempotency_in_progress`, `idempotency_result_unavailable`
+- 422: `invalid_request` (check `param`), `text_too_long`, `missing_instructions`
+- 429: `rate_limit_exceeded`, `quota_exceeded`, `too_many_attempts`
+- 500: `synthesis_failed`, `audio_encoding_failed`, `internal_error`
+- 502: `sample_unavailable`, `voices_sync_failed`
+- 503: `engine_unavailable`; 504: `engine_timeout`
+- Retry with the same `Idempotency-Key` and exponential backoff on network errors, 429
+  (honor `Retry-After`), 503, 504. Do not retry 400/401/403/404/422 without fixing the request.
+
+## Web & admin
+
+- `/` user studio: `POST /api/user/login` `{api_key}` → cookie + `csrf_token`; then
+  `GET /api/user/me`, `POST /api/user/tts` (cookie + `X-CSRF-Token`), usage/requests/audio.
+- `/admin` admin panel: `POST /api/admin/login` `{username,password}` → cookie + `csrf_token`.
+  Key management: `GET/POST /api/admin/keys`, `GET/PATCH /api/admin/keys/{id}`,
+  `POST /api/admin/keys/{id}/revoke`, `POST /api/admin/keys/{id}/rotate`
+  (write calls need `X-CSRF-Token`; new `api_key` is returned only on create/rotate).
+  Monitoring: `/api/admin/overview`, `/api/admin/requests`, `/api/admin/audit`,
+  `/api/admin/voices/status`, `POST /api/admin/voices/sync`, `/api/admin/system`,
+  `POST /api/admin/engine/reload`, `POST /api/admin/playground/tts`.
+
+## Minimal example
+
+```bash
+curl -s -X POST "$BASE_URL/v1/tts" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: demo-0001" \
+  -d '{"text":"Xin chào, đây là Mojo TTS.","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484","language":"vi","response_format":"mp3"}' \
+  -o hello.mp3 -D -
+```
+
+More: `/agent-guide.md`, `/AGENTS.md`, `/openapi.json`.

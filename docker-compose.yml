@@ -1,0 +1,58 @@
+# Mojo TTS — docker compose
+#
+# Chuẩn bị:
+#   cp .env.example .env && sửa mật khẩu/secret trong .env
+#   mkdir -p data
+#
+# Chạy (engine fake mặc định; đặt MOJO_ENGINE=fake trong .env):
+#   docker compose up -d --build
+#
+# Chạy với engine thật (build image kèm torch — lâu, image lớn):
+#   INSTALL_ENGINE=1 docker compose build --build-arg INSTALL_ENGINE=1
+#   INSTALL_ENGINE=1 docker compose up -d
+#
+# GPU NVIDIA (cần NVIDIA Container Toolkit, bỏ chú thích phần deploy bên dưới):
+#   docker compose up -d
+
+services:
+  mojo-tts:
+    build:
+      context: .
+      args:
+        INSTALL_ENGINE: ${INSTALL_ENGINE:-0}
+    image: mojo-tts:1.0.0
+    container_name: mojo-tts
+    env_file:
+      - .env
+    environment:
+      # Trong container dữ liệu luôn nằm ở /data (volume bên dưới).
+      MOJO_DATA_DIR: /data
+      HOST: 0.0.0.0
+      PORT: "8000"
+      # Khi đặt sau reverse proxy trong cùng mạng docker, bật:
+      # MOJO_TRUST_PROXY: "1"
+      # MOJO_COOKIE_SECURE: "1"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - mojo-data:/data
+    restart: unless-stopped
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    # --- GPU NVIDIA (tuỳ chọn) -------------------------------------------
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+
+volumes:
+  mojo-data:
+    name: mojo-tts-data

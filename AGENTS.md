@@ -1,0 +1,121 @@
+# AGENTS.md — Mojo TTS
+
+Hướng dẫn dành cho AI Agent / lập trình viên tự động làm việc với dịch vụ **Mojo TTS**.
+Bản đầy đủ (bảng lỗi chi tiết, ví dụ, best practices): `docs/AGENT_GUIDE.md` (trên server:
+`GET /agent-guide.md`; OpenAPI: `GET /openapi.json`; bản ngắn: `GET /llms.txt`).
+Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/thay đổi mã nguồn.
+
+## 1. Gọi API (khi là client)
+
+- **Base URL**: lấy từ môi trường/người dùng (ví dụ `http://127.0.0.1:8000`). Không đoán domain.
+- **Auth**: `Authorization: Bearer mjk_...`. Key do admin cấp; không bao giờ in lại key đầy đủ
+  trong log/chat. Thiếu là `401 unauthenticated`, sai là `401 invalid_api_key`.
+- **Sẵn sàng**: gọi `GET /readyz` (public, 200 = ok) trước khi chạy hàng loạt. Không cần auth.
+- **Model**: chỉ `mojo-tts-1` (alias `mojo-tts`, `omnivoice`, `tts-1`, `tts-1-hd`).
+
+### Endpoint chính
+
+| Mục đích | Request |
+|---|---|
+| Tổng hợp (native, khuyến nghị) | `POST /v1/tts` JSON → bytes audio |
+| Tổng hợp (OpenAI SDK) | `POST /v1/audio/speech` JSON → bytes audio |
+| Tìm giọng | `GET /v1/voices?language=vi&cloneable=true&gender=female&sort=popular&limit=20` |
+| Chi tiết giọng / nghe thử | `GET /v1/voices/{id}`, `GET /v1/voices/{id}/sample` |
+| Bộ lọc khả dụng | `GET /v1/voices/facets` |
+| Kiểm tra key + quota | `GET /v1/me` |
+| Usage | `GET /v1/usage/summary?days=14`, `GET /v1/usage/requests`, `GET /v1/usage/requests/{id}` |
+| Tải audio cũ | `GET /v1/usage/requests/{id}/audio` |
+
+### Body `POST /v1/tts`
+
+```json
+{
+  "model": "mojo-tts-1",
+  "text": "Nội dung cần đọc",
+  "voice_id": "000ed103-4f38-56bf-a455-76e33ca09484",
+  "language": "vi",
+  "response_format": "mp3",
+  "speed": 1.0
+}
+```
+
+- Mode: `clone` = có `voice_id`; `design` = có `instruct`; `auto` = không có cả hai.
+  `voice_id` + `instruct` cùng lúc → 422. `/v1/tts` **không nhận trường lạ** (extra=forbid).
+- `text`: 1..`max_text_chars` (mặc định 5000). `response_format`: `mp3` (default), `wav`,
+  `flac`, `opus`, `aac`, `pcm`. `speed` 0.5..1.5; `duration` 0.5..300s (ưu tiên hơn `speed`).
+- `instruct` (design) phải dùng từ khóa chuẩn của OmniVoice, ví dụ
+  `"female, young adult, moderate pitch, british accent"`. Câu mô tả tự do dài dòng →
+  `400 engine_rejected_request`.
+- OpenAI `/v1/audio/speech`: `{input, voice, model?, response_format?, speed?, instructions?}`;
+  `voice` = `auto` | `design` | `design:<instruct>` | `<voice_id>`; trường lạ bị bỏ qua.
+
+### Chọn giọng clone
+
+1. `GET /v1/voices?language=<lang>&cloneable=true&sort=popular&limit=5`.
+2. Chỉ dùng `voice_id` có `cloneable=true`. Nếu `sample.has_transcript=false` mà server tắt
+   ASR → `400 voice_not_cloneable`; chọn giọng khác hoặc dùng `design`/`auto`.
+3. Giọng ví dụ tiếng Việt nam, có transcript: `000ed103-4f38-56bf-a455-76e33ca09484` ("Anh Dũng").
+   Luôn có thể khám phá lại catalog thay vì hard-code id.
+
+### Kết quả thành công
+
+`200` + bytes audio; `Content-Type` theo format (`audio/mpeg`, `audio/wav`, `audio/flac`,
+`audio/ogg` cho opus, `audio/aac`, `audio/pcm`). Header hữu ích: `X-Mojo-Request-Id`,
+`X-Mojo-Mode`, `X-Mojo-Audio-Duration-Seconds`, `X-Mojo-Processing-Ms`, `X-Mojo-Queue-Ms`,
+`X-Mojo-Quota-*`, `X-RateLimit-*`, `Idempotent-Replayed`. Ghi file theo đuôi đúng
+(`opus` → `.ogg`).
+
+### Lỗi & retry
+
+- Mọi lỗi là JSON: `{"error":{"code","message","type","param","request_id"}}`; mọi response có
+  `X-Request-Id`. Log `code` + `request_id`, không chỉ status.
+- Retry được (có `Idempotency-Key`): lỗi mạng, `429` (theo `Retry-After`), `503`, `504`.
+  Không retry: `400`, `401`, `403`, `404`, `422` — sửa request/key.
+- `429 rate_limit_exceeded` = vượt RPM; `429 quota_exceeded` = vượt ký tự/tháng (xem
+  `X-Mojo-Quota-*`, `X-Mojo-Quota-Reset`). Cả hai đều có `Retry-After` giây.
+- `409 idempotency_conflict` = cùng `Idempotency-Key` khác payload; `409 idempotency_in_progress`
+  = chờ 1s rồi retry cùng key; `409 idempotency_result_unavailable` = audio cũ đã hết retention.
+- Gửi `Idempotency-Key: <ổn định, ≤200 ký tự>` cho mỗi nội dung; retry cùng key + cùng payload
+  trả lại audio cũ (`Idempotent-Replayed: true`), không trừ quota thêm.
+- Các mã khác: `unauthenticated`, `invalid_api_key`, `key_revoked`, `key_expired`,
+  `model_not_found`, `voice_not_found`, `voice_not_cloneable`, `engine_rejected_request`,
+  `text_too_long`, `missing_instructions`, `engine_unavailable` (503),
+  `engine_timeout` (504), `sample_unavailable` (502).
+
+### Ví dụ tối thiểu
+
+```bash
+curl -s "$BASE_URL/readyz"
+curl -s "$BASE_URL/v1/voices?language=vi&cloneable=true&limit=3"
+curl -s -X POST "$BASE_URL/v1/tts" \
+  -H "Authorization: Bearer $MOJO_KEY" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: job-0001" \
+  -d '{"text":"Xin chào, đây là Mojo TTS.","voice_id":"000ed103-4f38-56bf-a455-76e33ca09484","language":"vi","response_format":"mp3"}' \
+  -o out.mp3 -D out.headers
+```
+
+## 2. Phát triển repo này (khi là coding agent)
+
+- Stack: Python 3.11, FastAPI, SQLAlchemy 2 async + SQLite (WAL), httpx, soundfile, numpy;
+  frontend HTML/Jinja2 + vanilla JS (không build step). Engine thật ở submodule `engine/`
+  (fork `INNORIA/Mj-OmniVoice`, nhánh `mojo/main`), import qua `omnivoice.serving`.
+- Đặc tả là hợp đồng: `docs/SPEC.md`. Mọi thay đổi hành vi API phải cập nhật đặc tả + test +
+  `docs/AGENT_GUIDE.md`/`AGENTS.md`/`llms.txt` nếu ảnh hưởng Agent.
+- Chạy test (không cần GPU/model): `python3 -m pytest tests/ -q` (67 test, engine `fake`).
+  Test dùng fixture trong `tests/conftest.py` (`app`, `client`, `services`, `mock`).
+- Cấu hình qua `MOJO_*` trong `app/config.py`; thêm biến mới phải cập nhật `.env.example`,
+  `README.md`, `docs/DEPLOYMENT.md` và test nếu liên quan.
+- Xử lý lỗi: luôn raise `APIError(status, code, message, type=..., param=...)` từ
+  `app/errors.py` để giữ envelope thống nhất; không trả JSON lỗi tự chế.
+- Xác thực: admin/user dùng cookie HMAC + CSRF (`app/security.py`, `app/deps.py`); API dùng
+  `require_bearer`. Request ghi của admin/user phải dùng dependency `require_*_write` để kiểm
+  tra CSRF. Mọi thao tác ghi admin gọi `write_audit`.
+- TTS: mọi đường vào (API, user studio, playground) đi qua `TTSService.execute` với `TTSJob`
+  từ `build_native_job`/`build_openai_job`; không gọi engine trực tiếp trong router.
+- Dữ liệu: thời gian lưu UTC naive (`app/timeutil.py`); audio lưu dưới
+  `settings.audio_dir/YYYY/MM/<request_id>.<ext>`; không trả đường dẫn nội bộ ra client.
+- Frontend: gọi API qua helper `window.Mojo` (`static/common.js`); CSRF lấy từ `/me`; giữ
+  selector/ID khớp với `templates/admin.html` / `templates/user.html`.
+- Không sửa lõi upstream trong `engine/omnivoice/` (chỉ `engine/omnivoice/serving/` và
+  `engine/docs/`, `engine/tests/test_serving.py`); xem `docs/UPSTREAM.md` trước khi bump
+  submodule. Không commit `.env`, `data/`, `__pycache__`.
