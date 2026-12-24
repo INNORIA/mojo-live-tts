@@ -123,6 +123,69 @@ INSTALL_ENGINE=1 docker compose up -d
 - Container expose `8000`; đặt sau reverse proxy HTTPS như mục 5, đặt `MOJO_COOKIE_SECURE=1`.
 - Kiểm tra: `curl -s http://127.0.0.1:8000/readyz`; log: `docker compose logs -f`.
 
+### 4b. CI/CD tự động lên server GPU (GitHub Actions + GHCR)
+
+Repo đã có sẵn pipeline:
+
+- `.github/workflows/ci.yml` — chạy test (engine `fake`, không cần GPU) cho mọi push `main`/PR.
+- `.github/workflows/deploy.yml` — push `main` (hoặc chạy tay `workflow_dispatch`):
+  1. Build image `INSTALL_ENGINE=1` (torch CUDA cu128 + fork `engine/`), cache BuildKit.
+  2. Push `ghcr.io/innoria/mojo-live-tts:latest` và `:sha-<12 ký tự>` bằng `GITHUB_TOKEN`
+     (workflow có `packages: write`).
+  3. SSH vào server, copy `deploy/docker-compose.prod.yml` →
+     `/opt/mojo-live-tts/docker-compose.yml`, ghi `.image_tag`, `docker compose pull && up -d`,
+     chờ `http://127.0.0.1:8000/readyz` trả 200 (tối đa 10 phút), rồi xoá image cũ để tiết kiệm ổ đĩa.
+
+Chuẩn bị server (một lần):
+
+```bash
+# Trên server
+sudo mkdir -p /opt/mojo-live-tts && sudo chown "$USER":"$USER" /opt/mojo-live-tts
+# Tạo /opt/mojo-live-tts/.env (quyền 600) theo mẫu mục 2, ví dụ:
+#   MOJO_ENV=production MOJO_DATA_DIR=/data MOJO_ENGINE=omnivoice
+#   MOJO_OMNIVOICE_MODEL=k2-fsa/OmniVoice MOJO_OMNIVOICE_DEVICE=cuda MOJO_OMNIVOICE_DTYPE=auto
+#   MOJO_OMNIVOICE_ENABLE_ASR=1 MOJO_OMNIVOICE_ASR_DEVICE=cpu
+#   MOJO_COOKIE_SECURE=0 MOJO_TRUST_PROXY=0 (khi chỉ nghe 127.0.0.1 + tunnel HTTPS)
+# Server cần Docker + compose plugin + NVIDIA Container Toolkit + GPU.
+```
+
+GitHub secrets (`Settings → Secrets and variables → Actions`):
+
+| Secret | Giá trị |
+| --- | --- |
+| `DEPLOY_SSH_KEY` | Private key ed25519 của user deploy (public key đã thêm vào `~/.ssh/authorized_keys` server) |
+| `DEPLOY_HOST` | IP/hostname server (ví dụ `52.87.171.6`) |
+| `DEPLOY_USER` | User SSH (ví dụ `ubuntu`) |
+
+Lưu ý vận hành:
+- Compose production bind `127.0.0.1:8000:8000`, volume `mojo-live-tts-data:/data`, join
+  network ngoài `mojo-gpu_default` (alias `mojo-tts`) để tunnel/reverse proxy nội bộ gọi tới.
+  Nếu network chưa tồn tại: `docker network create mojo-gpu_default`.
+- GHCR package phải public để server pull không cần login; nếu để private, thêm bước
+  `docker login ghcr.io` bằng PAT trên server hoặc trong workflow.
+- `MOJO_OMNIVOICE_ENABLE_ASR=1` nạp thêm `openai/whisper-large-v3-turbo` (đặt
+  `MOJO_OMNIVOICE_ASR_DEVICE=cpu` để không chiếm VRAM). Nếu GPU thiếu VRAM (vd. chạy chung
+  vLLM), giảm `VLLM_GPU_MEM_UTIL` của stack khác hoặc đặt `MOJO_OMNIVOICE_ENABLE_ASR=0`.
+- Lần deploy đầu tải model ~3.3 GB vào volume `hf_cache` của container (hoặc cache HF); các
+  lần sau khởi động lại nhanh hơn nhiều.
+- Deploy chạy nền `docker compose`; nếu bước chờ `/readyz` timeout, xem
+  `docker compose -f /opt/mojo-live-tts/docker-compose.yml logs --tail 120`.
+
+### 4c. Đưa web ra Internet khi server chỉ bind loopback
+
+- **Cloudflare named tunnel** (khuyến nghị): thêm public hostname trong dashboard Cloudflare
+  Zero Trust → tunnel hiện có → route tới `http://mojo-tts:8000` (container trong network
+  `mojo-gpu_default`). Khi có HTTPS domain, đổi `.env` thành `MOJO_COOKIE_SECURE=1`,
+  `MOJO_TRUST_PROXY=1`, `MOJO_PUBLIC_BASE_URL=https://<domain>` và restart.
+- **Cloudflare quick tunnel** (tạm thời, URL đổi mỗi lần tạo container):
+  ```bash
+  docker run -d --name mojo-tts-tunnel --network host --restart unless-stopped \
+    cloudflare/cloudflared:latest tunnel --no-autoupdate --url http://127.0.0.1:8000
+  docker logs mojo-tts-tunnel 2>&1 | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1
+  ```
+- **SSH tunnel** (debug/nội bộ): `ssh -L 8000:127.0.0.1:8000 ubuntu@<server>` rồi mở
+  `http://127.0.0.1:8000/`.
+
 ## 5. Reverse proxy HTTPS
 
 Ví dụ nginx (TLS kết thúc ở nginx):

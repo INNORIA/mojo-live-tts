@@ -30,14 +30,15 @@ studio cho người dùng cuối chỉ cần nhập API key được cấp.
 | User web `/` | Đăng nhập bằng API key, studio tạo giọng (auto/design/clone), nghe/tải audio, xem quota, rate limit, lịch sử request của chính key |
 | Vận hành | `/healthz`, `/readyz`, `/metrics` (Prometheus, token bảo vệ), log JSON tùy chọn, dọn audio quá hạn, đồng bộ catalog định kỳ, Dockerfile + compose |
 | Kiểm thử | pytest với engine `fake` (không cần GPU): 67 test cho auth, key lifecycle, TTS, OpenAI compat, quota, rate limit, idempotency, voices, admin, user, vận hành |
+| CI/CD | GitHub Actions: `CI` chạy pytest mỗi push/PR; `Deploy to production` build image CUDA + OmniVoice, push GHCR, SSH deploy và chờ `/readyz` |
 
 ## 2. Cài đặt nhanh
 
 Yêu cầu: Python 3.11+, `ffmpeg` (cho `mp3`/`opus`/`aac`; `wav`/`flac`/`pcm` không cần).
 
 ```bash
-# 1) Lấy code kèm submodule engine (thay <repo-url> bằng URL repo dịch vụ thực tế)
-git clone --recurse-submodules <repo-url> mojo-live-tts
+# 1) Lấy code kèm submodule engine
+git clone --recurse-submodules https://github.com/INNORIA/mojo-live-tts.git mojo-live-tts
 cd mojo-live-tts
 # Nếu đã clone không kèm submodule:
 git submodule update --init --recursive
@@ -144,6 +145,19 @@ MOJO_ENGINE=omnivoice HOST=0.0.0.0 PORT=8000 \
 
 Docker: xem [`Dockerfile`](Dockerfile), [`docker-compose.yml`](docker-compose.yml) và
 [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md).
+
+## 4b. CI/CD (GitHub Actions → GHCR → server GPU)
+
+- Workflow `.github/workflows/ci.yml`: chạy `python -m pytest tests/ -q` (engine fake, không
+  cần GPU) trên mọi push `main` và pull request.
+- Workflow `.github/workflows/deploy.yml`: mỗi push `main` (hoặc `workflow_dispatch`) build
+  image CUDA + engine OmniVoice, push `ghcr.io/innoria/mojo-live-tts:{latest,sha-<12>}`, rồi
+  SSH vào server, copy `deploy/docker-compose.prod.yml`, pull và restart, chờ `/readyz` tối đa
+  10 phút, dọn image cũ.
+- Secrets cần đặt trong repo (`Settings → Secrets and variables → Actions`):
+  `DEPLOY_SSH_KEY` (private key ed25519), `DEPLOY_HOST`, `DEPLOY_USER`.
+- Server cần thư mục `/opt/mojo-live-tts` (user deploy sở hữu) với `.env`
+  (xem [`deploy/`](deploy/) và `docs/DEPLOYMENT.md` mục 4b).
 
 ## 5. Cấu trúc dự án
 
