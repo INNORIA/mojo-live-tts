@@ -133,7 +133,9 @@ def apply_config(services: Any, config: dict[str, Any]) -> None:
     if not hasattr(settings, "_local_llm_base_url"):
         settings._local_llm_base_url = settings.llm_base_url or "http://mojo-llm:8000/v1"
     settings.llm_model = config["llm_model"]
-    settings.asr_model = config["asr_model"]
+    # ``config["asr_model"]`` is the HF repo id deployed by workflow_dispatch;
+    # vLLM serves it under the fixed alias ``cohere`` (--served-model-name).
+    settings.asr_model = "cohere"
     settings.default_num_step = config.get("default_num_step")
     if config["llm_mode"] == "external":
         settings.llm_base_url = config["llm_external_base_url"]

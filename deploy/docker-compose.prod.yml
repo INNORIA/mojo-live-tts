@@ -89,7 +89,7 @@ services:
       - ${MOJO_HF_CACHE:-/opt/mojo-gpu_hf_cache}:/hf-cache
     command:
       - --model
-      - ${MOJO_ASR_MODEL:-CohereLabs/cohere-transcribe-2.0-vllm}
+      - ${MOJO_ASR_HF_MODEL:-CohereLabs/cohere-transcribe-2.0-vllm}
       - --served-model-name
       - cohere
       - --host

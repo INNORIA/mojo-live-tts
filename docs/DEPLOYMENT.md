@@ -42,7 +42,8 @@ MOJO_TTS_QUEUE_TIMEOUT_SECONDS=300
 
 # ASR / LLM (chạy cùng stack)
 MOJO_ASR_BASE_URL=http://mojo-asr:8002/v1
-MOJO_ASR_MODEL=cohere
+MOJO_ASR_MODEL=cohere                                  # served alias của vLLM
+MOJO_ASR_HF_MODEL=CohereLabs/cohere-transcribe-2.0-vllm # HF id truyền cho --model
 MOJO_LLM_BASE_URL=http://mojo-llm:8000/v1
 MOJO_LLM_MODEL=Qwen/Qwen3-14B-AWQ
 MOJO_INTERNAL_AI_KEY=<khớp INTERNAL_AI_KEY của compose>
@@ -145,7 +146,7 @@ Repo đã có sẵn pipeline:
      `/opt/mojo-live-tts/docker-compose.yml`, `docker compose pull && up -d`, chờ
      `http://127.0.0.1:8000/readyz` trả 200 (tối đa 10 phút), rồi xoá image cũ.
   2. **`workflow_dispatch` với `deploy_units=true`** (được gọi tự động từ nút “Áp dụng &
-     triển khai” trên web admin): cập nhật `MOJO_LLM_MODEL`, `MOJO_ASR_MODEL`,
+     triển khai” trên web admin): cập nhật `MOJO_LLM_MODEL`, `MOJO_ASR_HF_MODEL`,
      `MOJO_LLM_GPU_UTIL`, `MOJO_ASR_GPU_UTIL` trong `/opt/mojo-live-tts/.env`, tạo lại **riêng**
      `mojo-asr` và `mojo-llm` (`up -d --no-deps --force-recreate`), chờ `/health` của cả hai.
      Không build lại image TTS, không gián đoạn `mojo-tts`.

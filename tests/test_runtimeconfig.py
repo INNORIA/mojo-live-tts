@@ -41,7 +41,7 @@ async def test_runtime_config_defaults_and_persistence(client: httpx.AsyncClient
     assert cfg["default_num_step"] == 16
     assert cfg["asr_model"] == "CohereLabs/cohere-transcribe-2.0-nano-vllm"
     assert services.settings.default_num_step == 16
-    assert services.settings.asr_model == cfg["asr_model"]
+    assert services.settings.asr_model == "cohere"
 
     # Persisted in runtime_config; a fresh load sees the same values.
     assert (await load_config(services.db))["default_num_step"] == 16

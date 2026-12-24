@@ -219,7 +219,7 @@ jobs:
           path = pathlib.Path(".env")
           values = {
               "MOJO_LLM_MODEL": sys.argv[1],
-              "MOJO_ASR_MODEL": sys.argv[2],
+              "MOJO_ASR_HF_MODEL": sys.argv[2],
               "MOJO_LLM_GPU_UTIL": sys.argv[3],
               "MOJO_ASR_GPU_UTIL": sys.argv[4],
           }
