@@ -21,6 +21,7 @@ from sqlalchemy import and_, delete, func, or_, select
 
 from app.audio import write_atomic
 from app.db import Database, Voice, VoiceSyncRun
+from app.reftext import internal_asr_available
 from app.timeutil import iso_utc, utcnow
 
 logger = logging.getLogger("mojo.voices")
@@ -201,8 +202,12 @@ def parse_voice_record(raw: dict[str, Any], synced_at: datetime) -> Optional[dic
     }
 
 
-def serialize_voice(voice: Voice, *, asr_available: bool) -> dict[str, Any]:
-    cloneable = bool(voice.sample_url) and (bool(voice.has_transcript) or bool(asr_available))
+def serialize_voice(
+    voice: Voice, *, asr_available: bool, internal_asr: bool = False
+) -> dict[str, Any]:
+    cloneable = bool(voice.sample_url) and (
+        bool(voice.has_transcript) or bool(asr_available) or bool(internal_asr)
+    )
     accent = None
     if voice.accent_country or voice.accent_region:
         accent = {"country": voice.accent_country, "region": voice.accent_region}
@@ -517,7 +522,7 @@ class VoiceCatalog:
     # ------------------------------------------------------------------
     def _cloneable_condition(self) -> Any:
         base = and_(Voice.sample_url.is_not(None), Voice.sample_url != "")
-        if self.engine_manager.asr_available:
+        if self.engine_manager.asr_available or internal_asr_available(self.settings):
             return base
         return and_(base, Voice.has_transcript.is_(True))
 
@@ -602,7 +607,14 @@ class VoiceCatalog:
                 select(Voice).where(*conditions).order_by(*order_by).limit(limit).offset(offset)
             )
             voices = result.scalars().all()
-            items = [serialize_voice(v, asr_available=asr_ready) for v in voices]
+            items = [
+                serialize_voice(
+                    v,
+                    asr_available=asr_ready,
+                    internal_asr=internal_asr_available(self.settings),
+                )
+                for v in voices
+            ]
         return {
             "object": "list",
             "data": items,

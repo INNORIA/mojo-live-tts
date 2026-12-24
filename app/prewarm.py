@@ -14,35 +14,11 @@ import asyncio
 import logging
 from typing import Any
 
+from app.reftext import internal_asr_available, transcribe_reference
 from app.tts import prompt_cache_key_for
 from app.voices import SampleUnavailableError
 
 logger = logging.getLogger("mojo.prewarm")
-
-
-async def _transcribe_sample(services: Any, path: Any, language: str | None) -> str | None:
-    """Ask the internal ASR service for a reference transcript, best effort."""
-    settings = services.settings
-    base_url = (settings.asr_base_url or "").rstrip("/")
-    if not base_url:
-        return None
-    headers = {}
-    if settings.internal_ai_key:
-        headers["Authorization"] = f"Bearer {settings.internal_ai_key}"
-    try:
-        raw = await asyncio.to_thread(path.read_bytes)
-        files = {"file": (path.name or "sample.mp3", raw, "application/octet-stream")}
-        data: dict[str, Any] = {"model": settings.asr_model}
-        if language:
-            data["language"] = language
-        url = base_url if base_url.endswith("/transcriptions") else f"{base_url}/audio/transcriptions"
-        response = await services.http.post(url, files=files, data=data, headers=headers)
-        response.raise_for_status()
-        text = str((response.json() or {}).get("text") or "").strip()
-        return text or None
-    except Exception as exc:
-        logger.warning("Prewarm ASR transcript failed for %s: %s", path.name, exc)
-        return None
 
 
 async def prewarm_voices(services: Any) -> dict[str, Any]:
@@ -92,9 +68,9 @@ async def prewarm_voices(services: Any) -> dict[str, Any]:
                 stats["failed"] += 1
                 continue
             ref_text = voice.sample_text if voice.has_transcript else None
-            if not ref_text and settings.asr_base_url:
-                ref_text = await _transcribe_sample(
-                    services, sample_path, voice.language_primary
+            if not ref_text and internal_asr_available(settings):
+                ref_text = await transcribe_reference(
+                    settings, services.http, voice, sample_path
                 )
             key = prompt_cache_key_for(voice)
             created = await asyncio.to_thread(

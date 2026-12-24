@@ -29,6 +29,7 @@ from app.audio import (
 from app.db import APIKey, IdempotencyKey, TTSRequest
 from app.engine import EngineError, EngineTimeoutError, EngineUnavailableError
 from app.errors import APIError
+from app.reftext import internal_asr_available, transcribe_reference
 from app.schemas import OpenAISpeechIn, TTSRequestIn
 from app.security import SlidingWindowLimiter
 from app.timeutil import iso_utc, period_bounds, utcnow
@@ -338,6 +339,7 @@ class TTSService:
         catalog: VoiceCatalog,
         limiter: SlidingWindowLimiter,
         metrics: Any,
+        http: Any = None,
     ) -> None:
         self.settings = settings
         self.db = db
@@ -345,6 +347,7 @@ class TTSService:
         self.catalog = catalog
         self.limiter = limiter
         self.metrics = metrics
+        self.http = http
 
     # ------------------------------------------------------------------
     # DB helpers (short sessions; never hold one across model inference)
@@ -678,7 +681,11 @@ class TTSService:
                     type="invalid_request_error",
                     param="voice_id",
                 )
-            if not voice.has_transcript and not self.engine.asr_available:
+            can_recover_transcript = (
+                self.engine.asr_available
+                or (internal_asr_available(self.settings) and self.http is not None)
+            )
+            if not voice.has_transcript and not can_recover_transcript:
                 raise APIError(
                     400,
                     "voice_not_cloneable",
@@ -699,6 +706,20 @@ class TTSService:
             prompt_cache_key = prompt_cache_key_for(voice)
             ref_audio_path = str(sample_path)
             ref_text = voice.sample_text if voice.has_transcript else None
+            if not ref_text and not self.engine.asr_available and can_recover_transcript:
+                ref_text = await transcribe_reference(
+                    self.settings, self.http, voice, sample_path
+                )
+                if not ref_text:
+                    raise APIError(
+                        400,
+                        "voice_not_cloneable",
+                        f"Could not obtain a reference transcript for voice '{voice.id}' "
+                        "from the internal ASR service. Choose another voice, or use "
+                        "auto/design mode.",
+                        type="invalid_request_error",
+                        param="voice_id",
+                    )
         elif job.mode == "design":
             instruct = (instruct or "").strip() or None
             if not instruct:

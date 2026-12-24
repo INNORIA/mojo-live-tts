@@ -163,9 +163,10 @@ Mỗi phần tử trong `data` (và `GET /v1/voices/{id}`) có dạng:
 Quy tắc chọn giọng để **clone**:
 1. `cloneable` phải là `true`.
 2. `sample.has_transcript=true` → luôn clone được.
-3. `sample.has_transcript=false` → chỉ clone được khi server bật ASR
-   (`MOJO_OMNIVOICE_ENABLE_ASR=1`); lần đầu sẽ chậm hơn do transcribe rồi cache prompt.
-   Nếu server tắt ASR, request sẽ trả `400 voice_not_cloneable` → hãy chọn giọng khác có
+3. `sample.has_transcript=false` → clone được khi server có ASR nội bộ
+   (`MOJO_ASR_BASE_URL`, Cohere ASR dùng để lấy transcript rồi cache trên đĩa) **hoặc** bật
+   engine ASR (`MOJO_OMNIVOICE_ENABLE_ASR=1`); lần đầu sẽ chậm hơn do transcribe rồi cache prompt.
+   Nếu cả hai đều không có, request trả `400 voice_not_cloneable` → hãy chọn giọng khác có
    transcript hoặc dùng `design`/`auto`.
 
 `GET /v1/voices/facets` trả `total`, `cloneable`, `languages`, `genders`, `providers`,

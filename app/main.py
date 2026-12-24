@@ -458,7 +458,7 @@ def _make_lifespan(httpx_transport: Optional[httpx.AsyncBaseTransport]):
         login_limiter = LoginLimiter()
         signer = SessionSigner(settings.secret_key)
         catalog = VoiceCatalog(settings, db, http, engine)
-        tts = TTSService(settings, db, engine, catalog, limiter, metrics)
+        tts = TTSService(settings, db, engine, catalog, limiter, metrics, http=http)
         services = Services(
             settings=settings,
             db=db,

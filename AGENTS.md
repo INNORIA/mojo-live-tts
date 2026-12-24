@@ -64,8 +64,10 @@ audio, LLM = token; `429 quota_exceeded` kèm `X-Mojo-Quota-*` của dịch vụ
 ### Chọn giọng clone
 
 1. `GET /v1/voices?language=<lang>&cloneable=true&sort=popular&limit=5`.
-2. Chỉ dùng `voice_id` có `cloneable=true`. Nếu `sample.has_transcript=false` mà server tắt
-   ASR → `400 voice_not_cloneable`; chọn giọng khác hoặc dùng `design`/`auto`.
+2. Chỉ dùng `voice_id` có `cloneable=true`. Với `sample.has_transcript=false`, server lấy
+   transcript qua ASR nội bộ (`MOJO_ASR_BASE_URL`) hoặc engine ASR (`MOJO_OMNIVOICE_ENABLE_ASR=1`)
+   rồi cache; nếu cả hai không có → `400 voice_not_cloneable`, chọn giọng khác hoặc dùng
+   `design`/`auto`.
 3. Giọng ví dụ tiếng Việt nam, có transcript: `000ed103-4f38-56bf-a455-76e33ca09484` ("Anh Dũng").
    Luôn có thể khám phá lại catalog thay vì hard-code id.
 

@@ -39,6 +39,7 @@ from app.voices import (
     VoiceNotFoundError,
     serialize_voice,
 )
+from app.reftext import internal_asr_available
 
 router = APIRouter(prefix="/v1", tags=["public"])
 
@@ -176,7 +177,11 @@ async def get_voice(voice_id: str, request: Request) -> dict:
             type="not_found_error",
             param="voice_id",
         )
-    return serialize_voice(voice, asr_available=services.engine.asr_available)
+    return serialize_voice(
+        voice,
+        asr_available=services.engine.asr_available,
+        internal_asr=internal_asr_available(services.settings),
+    )
 
 
 @router.get(
