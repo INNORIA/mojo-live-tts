@@ -165,6 +165,14 @@ def _with_default_options(options: dict[str, Any], settings: Any) -> dict[str, A
     return options
 
 
+def _resolve_speed(speed: Optional[float], settings: Any) -> float:
+    """Use the explicit request speed, else the admin/env default (1.0 by default)."""
+    if speed is not None:
+        return float(speed)
+    default = getattr(settings, "default_speed", None)
+    return float(default) if default is not None else 1.0
+
+
 def build_native_job(
     payload: TTSRequestIn,
     *,
@@ -187,7 +195,7 @@ def build_native_job(
         instruct=instruct,
         language=payload.language,
         response_format=payload.response_format,
-        speed=float(payload.speed),
+        speed=_resolve_speed(payload.speed, settings),
         duration=None if payload.duration is None else float(payload.duration),
         options=options,
         mode=_mode_for(voice_id, instruct),
@@ -249,7 +257,7 @@ def build_openai_job(
         instruct=instruct,
         language=payload.language,
         response_format=payload.response_format,
-        speed=float(payload.speed),
+        speed=_resolve_speed(payload.speed, settings),
         duration=None if payload.duration is None else float(payload.duration),
         options=options,
         mode=_mode_for(voice_id, instruct),

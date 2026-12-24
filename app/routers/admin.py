@@ -1139,6 +1139,7 @@ async def system_info(
             "public_base_url": settings.public_base_url,
             "tts_queue_timeout_seconds": settings.tts_queue_timeout_seconds,
             "default_num_step": settings.default_num_step,
+            "default_speed": settings.default_speed,
         },
         "runtime_config": await load_config(services.db),
     }

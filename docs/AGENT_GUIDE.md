@@ -583,7 +583,7 @@ Lỗi tập trung: mọi thao tác ghi đều ghi `audit_logs`.
 | GET | `/audit?action=&limit=&offset=` | audit log (actor, action, target, detail, ip, request id) |
 | GET | `/system` | thông tin engine, storage, cấu hình, limits, `runtime_config` (không lộ secret) |
 | GET | `/runtime-config` | cấu hình hiện tại + danh sách `llm_presets` / `asr_presets` |
-| PUT | `/runtime-config` | cập nhật `{llm_mode, llm_model, llm_external_base_url, asr_model, llm_gpu_utilization, asr_gpu_utilization, default_num_step, deploy?}`; `llm_mode='external'` áp dụng tức thì, `deploy=true` gọi GitHub Actions `workflow_dispatch` tạo lại `mojo-asr`/`mojo-llm` (cần `MOJO_DEPLOY_GITHUB_TOKEN`; thiếu → 409 `deploy_not_configured`) |
+| PUT | `/runtime-config` | cập nhật `{llm_mode, llm_model, llm_external_base_url, asr_model, llm_gpu_utilization, asr_gpu_utilization, default_num_step, default_speed, deploy?}`; `llm_mode='external'` áp dụng tức thì, `deploy=true` gọi GitHub Actions `workflow_dispatch` tạo lại `mojo-asr`/`mojo-llm` (cần `MOJO_DEPLOY_GITHUB_TOKEN`; thiếu → 409 `deploy_not_configured`) |
 | POST | `/engine/reload` | reload engine — chỉ khi engine không ready; đang ready → 409 `engine_reload_not_allowed` |
 | POST | `/playground/tts` | test TTS bằng session admin (source `playground`, không trừ quota key) |
 

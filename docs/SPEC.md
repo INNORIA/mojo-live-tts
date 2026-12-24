@@ -140,6 +140,8 @@ Native `POST /v1/tts`:
   hạn retention (`MOJO_AUDIO_RETENTION_DAYS`, mặc định 14 ngày; 0 = giữ vô hạn).
 - `options.num_step` mặc định lấy từ `MOJO_DEFAULT_NUM_STEP` / cấu hình runtime trên admin khi
   request không truyền; nếu để trống thì giữ nguyên mặc định engine (32), đảm bảo tương thích ngược.
+- `speed` mặc định lấy từ `MOJO_DEFAULT_SPEED` / cấu hình runtime trên admin khi request không
+  truyền; nếu để trống thì là `1.0`. `duration` luôn ưu tiên hơn `speed`.
 
 #### 4.2.1. Streaming `POST /v1/tts/stream`
 
@@ -194,7 +196,7 @@ Native `POST /v1/tts`:
 - `GET /audit`.
 - `GET /system` (kèm `runtime_config`), `POST /engine/reload` (chỉ khi engine lỗi/dừng).
 - `GET/PUT /runtime-config`: xem/cập nhật cấu hình `service_units` (chế độ LLM local/external,
-  preset/model ASR & LLM, GPU utilization, `default_num_step`); PUT với `deploy=true` sẽ gọi
+  preset/model ASR & LLM, GPU utilization, `default_num_step`, `default_speed`); PUT với `deploy=true` sẽ gọi
   GitHub Actions `workflow_dispatch` để tạo lại `mojo-asr`/`mojo-llm` (chuyển LLM sang external
   áp dụng tức thì, không cần deploy).
 - `POST /playground/tts`: test TTS bằng session admin (không trừ quota key).

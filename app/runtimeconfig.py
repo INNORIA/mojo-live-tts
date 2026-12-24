@@ -44,6 +44,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "llm_gpu_utilization": 0.55,
     "asr_gpu_utilization": 0.32,
     "default_num_step": None,
+    "default_speed": None,
 }
 
 _HF_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,149}$")
@@ -90,12 +91,24 @@ def validate_config(values: dict[str, Any], *, base: dict[str, Any] | None = Non
             raise APIError(422, "invalid_config", "default_num_step must be an integer.", param="default_num_step") from exc
         if not 1 <= num_step <= 200:
             raise APIError(422, "invalid_config", "default_num_step must be between 1 and 200.", param="default_num_step")
+    raw_speed = merged.get("default_speed")
+    if raw_speed in (None, ""):
+        speed = None
+    else:
+        try:
+            speed = float(raw_speed)
+        except (TypeError, ValueError) as exc:
+            raise APIError(422, "invalid_config", "default_speed must be a number.", param="default_speed") from exc
+        if not 0.5 <= speed <= 1.5:
+            raise APIError(422, "invalid_config", "default_speed must be between 0.5 and 1.5.", param="default_speed")
+        speed = round(speed, 4)
     return {
         "llm_mode": mode,
         "llm_model": llm_model,
         "llm_external_base_url": external,
         "asr_model": asr_model,
         "default_num_step": num_step,
+        "default_speed": speed,
         **utils,
     }
 
@@ -137,6 +150,7 @@ def apply_config(services: Any, config: dict[str, Any]) -> None:
     # vLLM serves it under the fixed alias ``cohere`` (--served-model-name).
     settings.asr_model = "cohere"
     settings.default_num_step = config.get("default_num_step")
+    settings.default_speed = config.get("default_speed")
     if config["llm_mode"] == "external":
         settings.llm_base_url = config["llm_external_base_url"]
     else:

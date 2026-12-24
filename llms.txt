@@ -32,7 +32,7 @@
   - `text`: 1..5000 chars (MOJO_MAX_TEXT_CHARS); `response_format`: mp3 (default), wav,
     flac, opus, aac, pcm (24 kHz mono s16le); `speed` 0.5..1.5; `duration` 0.5..300 s
     (overrides speed); `options.num_step` 16..32 for lower latency (default engine 32,
-    overridable by admin `default_num_step`).
+    overridable by admin `default_num_step`; `speed` default 1.0, overridable by `default_speed`).
   - `instruct` (design) must use OmniVoice keywords, e.g.
     `"female, young adult, moderate pitch, british accent"`. Free-form prose is rejected
     with `400 engine_rejected_request`.
@@ -146,7 +146,7 @@
   `/api/admin/voices/status`, `POST /api/admin/voices/sync`, `/api/admin/system`,
   `POST /api/admin/engine/reload`, `POST /api/admin/playground/tts`.
   Runtime config: `GET/PUT /api/admin/runtime-config` (LLM local/external, ASR/LLM model,
-  GPU utilization, TTS `default_num_step`; `deploy: true` dispatches GitHub Actions to
+  GPU utilization, TTS `default_num_step` / `default_speed`; `deploy: true` dispatches GitHub Actions to
   recreate `mojo-asr` / `mojo-llm`).
 
 ## Minimal examples

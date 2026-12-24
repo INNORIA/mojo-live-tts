@@ -96,6 +96,7 @@ class Settings:
     max_text_chars: int = 5000
     default_format: str = "mp3"
     default_num_step: int | None = None
+    default_speed: float | None = None
     tts_queue_timeout_seconds: float = 300.0
     ffmpeg_bin: str = "ffmpeg"
 
@@ -207,6 +208,8 @@ class Settings:
             raise ConfigError("MOJO_TTS_QUEUE_TIMEOUT_SECONDS must be positive")
         if self.default_num_step is not None and not 1 <= self.default_num_step <= 200:
             raise ConfigError("MOJO_DEFAULT_NUM_STEP must be between 1 and 200 or empty")
+        if self.default_speed is not None and not 0.5 <= self.default_speed <= 1.5:
+            raise ConfigError("MOJO_DEFAULT_SPEED must be between 0.5 and 1.5 or empty")
         if self.audio_retention_days < 0:
             raise ConfigError("MOJO_AUDIO_RETENTION_DAYS must be >= 0 (0 keeps audio forever)")
         if self.default_rate_limit_rpm < 1:
@@ -238,10 +241,20 @@ class Settings:
             except ValueError as exc:
                 raise ConfigError(f"{name} must be an integer or empty") from exc
 
+        def _optional_float(name: str) -> float | None:
+            raw = _env(name)
+            if raw is None:
+                return None
+            try:
+                return float(raw)
+            except ValueError as exc:
+                raise ConfigError(f"{name} must be a number or empty") from exc
+
         monthly_limit = _optional_int("MOJO_DEFAULT_MONTHLY_CHAR_LIMIT")
         asr_seconds_limit = _optional_int("MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT")
         llm_tokens_limit = _optional_int("MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT")
         default_num_step = _optional_int("MOJO_DEFAULT_NUM_STEP")
+        default_speed = _optional_float("MOJO_DEFAULT_SPEED")
         data_dir = Path(_env("MOJO_DATA_DIR", "./data") or "./data")
         settings = cls(
             env=_env("MOJO_ENV", "development") or "development",
@@ -270,6 +283,7 @@ class Settings:
             max_text_chars=_env_int("MOJO_MAX_TEXT_CHARS", 5000),
             default_format=(_env("MOJO_DEFAULT_FORMAT", "mp3") or "mp3").lower(),
             default_num_step=default_num_step,
+            default_speed=default_speed,
             tts_queue_timeout_seconds=_env_float("MOJO_TTS_QUEUE_TIMEOUT_SECONDS", 300.0),
             ffmpeg_bin=_env("MOJO_FFMPEG_BIN", "ffmpeg") or "ffmpeg",
             voice_data_url=_env("MOJO_VOICE_DATA_URL", DEFAULT_VOICE_DATA_URL)

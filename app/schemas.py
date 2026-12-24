@@ -85,7 +85,7 @@ class TTSRequestIn(BaseModel):
     instruct: Optional[str] = Field(None, max_length=500, description="Voice design description. Mutually exclusive with `voice_id`.")
     language: Optional[str] = Field(None, description="Language code or name (e.g. `vi`, `en`, `Vietnamese`). Omit for `auto`.")
     response_format: ResponseFormat = Field("mp3", description="Audio container/codec.")
-    speed: float = Field(1.0, ge=0.5, le=1.5, description="Speaking speed (0.5..1.5). Ignored when `duration` is set.")
+    speed: Optional[float] = Field(None, ge=0.5, le=1.5, description="Speaking speed (0.5..1.5); omitted uses the server default (1.0 unless configured). Ignored when `duration` is set.")
     duration: Optional[float] = Field(None, ge=0.5, le=300.0, description="Target duration in seconds (takes precedence over speed).")
     options: GenerationOptions = Field(default_factory=GenerationOptions, description="Advanced OmniVoice generation overrides.")
 
@@ -141,7 +141,7 @@ class OpenAISpeechIn(BaseModel):
     input: str = Field(..., description="Text to synthesize.")
     voice: str = Field("auto", max_length=600, description="`auto`, `design`, `design:<instruct>`, or a catalog `voice_id`.")
     response_format: ResponseFormat = Field("mp3")
-    speed: float = Field(1.0, ge=0.5, le=1.5)
+    speed: Optional[float] = Field(None, ge=0.5, le=1.5)
     instructions: Optional[str] = Field(None, max_length=500, description="Voice design instructions (used with `voice=design` / `design:...`).")
     language: Optional[str] = Field(None)
     duration: Optional[float] = Field(None, ge=0.5, le=300.0)
@@ -305,6 +305,7 @@ class RuntimeConfigIn(BaseModel):
     llm_gpu_utilization: Optional[float] = Field(None, ge=0.05, le=0.95)
     asr_gpu_utilization: Optional[float] = Field(None, ge=0.05, le=0.95)
     default_num_step: Optional[int] = Field(None, ge=1, le=200)
+    default_speed: Optional[float] = Field(None, ge=0.5, le=1.5)
     deploy: bool = Field(
         False,
         description="Dispatch GitHub Actions to recreate local ASR/LLM containers with the new models.",

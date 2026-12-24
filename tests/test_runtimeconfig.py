@@ -27,27 +27,36 @@ async def test_runtime_config_defaults_and_persistence(client: httpx.AsyncClient
     assert data["config"]["llm_model"] == "Qwen/Qwen3-14B-AWQ"
     assert data["config"]["asr_model"] == "CohereLabs/cohere-transcribe-2.0-vllm"
     assert data["config"]["default_num_step"] is None
+    assert data["config"]["default_speed"] is None
     assert len(data["presets"]["llm"]) >= 2
     assert len(data["presets"]["asr"]) >= 2
     assert data["deploy"]["configured"] is False
 
     r = await client.put(
         "/api/admin/runtime-config",
-        json={"default_num_step": 16, "asr_model": "CohereLabs/cohere-transcribe-2.0-nano-vllm"},
+        json={
+            "default_num_step": 16,
+            "default_speed": 1.1,
+            "asr_model": "CohereLabs/cohere-transcribe-2.0-nano-vllm",
+        },
         headers=h,
     )
     assert r.status_code == 200
     cfg = r.json()["config"]
     assert cfg["default_num_step"] == 16
+    assert cfg["default_speed"] == 1.1
     assert cfg["asr_model"] == "CohereLabs/cohere-transcribe-2.0-nano-vllm"
     assert services.settings.default_num_step == 16
+    assert services.settings.default_speed == 1.1
     assert services.settings.asr_model == "cohere"
 
     # Persisted in runtime_config; a fresh load sees the same values.
     assert (await load_config(services.db))["default_num_step"] == 16
+    assert (await load_config(services.db))["default_speed"] == 1.1
     sys_info = (await client.get("/api/admin/system", headers=h)).json()
     assert sys_info["runtime_config"]["default_num_step"] == 16
     assert sys_info["settings"]["default_num_step"] == 16
+    assert sys_info["settings"]["default_speed"] == 1.1
 
     # Default step is applied to new jobs, explicit per-request options win.
     payload = {"model": "mojo-tts-1", "text": "Xin chào"}
@@ -55,16 +64,21 @@ async def test_runtime_config_defaults_and_persistence(client: httpx.AsyncClient
 
     job = build_native_job(TTSRequestIn(**payload), settings=services.settings, source="test")
     assert job.options["num_step"] == 16
+    assert job.speed == 1.1
     job2 = build_native_job(
-        TTSRequestIn(**{**payload, "options": {"num_step": 24}}),
+        TTSRequestIn(**{**payload, "options": {"num_step": 24}, "speed": 1.0}),
         settings=services.settings,
         source="test",
     )
     assert job2.options["num_step"] == 24
+    assert job2.speed == 1.0
 
-    r = await client.put("/api/admin/runtime-config", json={"default_num_step": None}, headers=h)
+    r = await client.put(
+        "/api/admin/runtime-config", json={"default_num_step": None, "default_speed": None}, headers=h
+    )
     assert r.status_code == 200
     assert r.json()["config"]["default_num_step"] is None
+    assert r.json()["config"]["default_speed"] is None
 
 
 @pytest.mark.asyncio
@@ -149,6 +163,10 @@ def test_validate_config_rejects_bad_values() -> None:
         validate_config({"default_num_step": 0})
     assert exc.value.code == "invalid_config"
     assert validate_config({"default_num_step": "16"})["default_num_step"] == 16
+    with pytest.raises(Exception) as exc:
+        validate_config({"default_speed": 2.0})
+    assert exc.value.code == "invalid_config"
+    assert validate_config({"default_speed": "1.1"})["default_speed"] == 1.1
 
 
 def test_apply_config_restores_local_base_url(services: Any) -> None:

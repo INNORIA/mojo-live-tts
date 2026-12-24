@@ -167,6 +167,7 @@
     rcLlmUtil: $("#rc-llm-util"),
     rcAsrUtil: $("#rc-asr-util"),
     rcNumStep: $("#rc-num-step"),
+    rcSpeed: $("#rc-speed"),
   };
 
   // -------------------------------------------------------------- helpers --
@@ -2315,6 +2316,7 @@
       els.rcLlmUtil.value = c.llm_gpu_utilization !== undefined ? c.llm_gpu_utilization : 0.55;
       els.rcAsrUtil.value = c.asr_gpu_utilization !== undefined ? c.asr_gpu_utilization : 0.32;
       els.rcNumStep.value = c.default_num_step === null || c.default_num_step === undefined ? "" : c.default_num_step;
+      els.rcSpeed.value = c.default_speed === null || c.default_speed === undefined ? "" : c.default_speed;
       const deployReady = !!(data.deploy || {}).configured;
       els.rcStatus.textContent = deployReady ? "GitHub Actions: sẵn sàng" : "Chưa cấu hình deploy token";
       els.rcStatus.className = "badge " + (deployReady ? "ok" : "warn");
@@ -2359,6 +2361,7 @@
         llm_gpu_utilization: Number(els.rcLlmUtil.value),
         asr_gpu_utilization: Number(els.rcAsrUtil.value),
         default_num_step: els.rcNumStep.value.trim() ? Number(els.rcNumStep.value) : null,
+        default_speed: els.rcSpeed.value.trim() ? Number(els.rcSpeed.value) : null,
         deploy: deploy,
       };
       if (body.llm_mode === "external") body.llm_external_base_url = els.rcLlmUrl.value.trim();
