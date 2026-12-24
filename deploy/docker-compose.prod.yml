@@ -7,7 +7,7 @@
 #
 # Ba dịch vụ dùng chung một GPU (RTX PRO 4500 Blackwell 32 GB):
 #   mojo-tts  : OmniVoice (image ghcr.io/innoria/mojo-live-tts, ~5 GB VRAM)
-#   mojo-asr  : Cohere Transcribe 2.0 trên vLLM (~5 GB VRAM, util mặc định 0.16)
+#   mojo-asr  : Cohere Transcribe 2.0 trên vLLM (~9 GB VRAM, util mặc định 0.32)
 #   mojo-llm  : Qwen3-14B-AWQ trên vLLM (~17 GB VRAM, util mặc định 0.55)
 # Tổng ~27–28 GB, chừa ~4–5 GB cho biến động.
 #
@@ -98,11 +98,11 @@ services:
       - "8002"
       - --trust-remote-code
       - --max-num-seqs
-      - "1024"
+      - "32"
       - --max-num-batched-tokens
-      - "16384"
+      - "4096"
       - --gpu-memory-utilization
-      - ${MOJO_ASR_GPU_UTIL:-0.16}
+      - ${MOJO_ASR_GPU_UTIL:-0.32}
       - --api-key
       - ${INTERNAL_AI_KEY:-}
     networks:

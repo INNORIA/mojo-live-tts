@@ -180,8 +180,9 @@ quyền `Actions: write` trên `INNORIA/mojo-live-tts`) để web admin gọi `w
 
 Lưu ý vận hành:
 - Compose production gồm **3 dịch vụ dùng chung 1 GPU**: `mojo-tts` (bind `127.0.0.1:8000`,
-  name `mojo-live-tts`), `mojo-asr` (port nội bộ 8002, image
-  `vllm/vllm-openai:cohere-asr-v2`, `--gpu-memory-utilization` mặc định `0.16`), `mojo-llm`
+  name `mojo-live-tts`, ~2–3 GB VRAM), `mojo-asr` (port nội bộ 8002, image
+  `vllm/vllm-openai:cohere-asr-v2`, `--gpu-memory-utilization` mặc định `0.32`,
+  `--max-num-seqs 32`, `--max-num-batched-tokens 4096`), `mojo-llm`
   (port nội bộ 8000, `--gpu-memory-utilization` mặc định `0.55`). Cả ba join network ngoài
   `mojo-gpu_default` với alias tương ứng; dùng chung cache HF `/opt/mojo-gpu_hf_cache`
   (cần `sudo chmod -R a+rwX /opt/mojo-gpu_hf_cache` vì `mojo-tts` chạy với uid 10001,
@@ -197,6 +198,11 @@ Lưu ý vận hành:
 - Cân bằng VRAM (RTX PRO 4500 Blackwell 32,6 GB): mặc định ~27–28 GB đã dùng, ~4–5 GB trống.
   Nếu cần thêm đầu, chọn `CohereLabs/cohere-transcribe-2.0-nano-vllm`, `Qwen/Qwen3-8B-AWQ`,
   hoặc giảm `MOJO_LLM_GPU_UTIL`/`MOJO_ASR_GPU_UTIL` trên web admin rồi “Áp dụng & triển khai”.
+  Lưu ý `--gpu-memory-utilization` của vLLM tính theo **toàn bộ VRAM** rồi trừ phần các container
+  khác đang giữ: với `max-num-seqs 1024` / `max-num-batched-tokens 16384`, profiling encoder của
+  Cohere ASR cần ~4,5 GB activation nên không còn đủ block KV (`ValueError: No available memory
+  for the cache blocks`); giảm xuống `32` / `4096` và `MOJO_ASR_GPU_UTIL=0.32` để ASR khởi động
+  ổn định (~150 s lần đầu do FlashInfer autotune).
 - FlashInfer không dùng được trên SM 12.0 / CUDA 12.8 (`FlashInfer requires GPUs with sm75 or
   higher`); không bật trong image vLLM.
 - Deploy chạy nền `docker compose`; nếu bước chờ `/readyz` timeout, xem
