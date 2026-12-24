@@ -1,0 +1,63 @@
+# Mojo TTS — production compose for server ubuntu@52.87.171.6
+# Triển khai bởi GitHub Actions (.github/workflows/deploy.yml).
+#
+# Thư mục trên server: /opt/mojo-live-tts
+#   .env             (tạo thủ công, không nằm trong repo)
+#   docker-compose.yml (copy từ file này mỗi lần deploy)
+#
+# Image: ghcr.io/innoria/mojo-live-tts:<tag> (CUDA 12.8 + OmniVoice).
+# Dữ liệu: named volume mojo-live-tts-data → /data (SQLite, audio, prompt cache,
+# Hugging Face cache).
+
+name: mojo-live-tts
+
+services:
+  mojo-tts:
+    image: ghcr.io/innoria/mojo-live-tts:${IMAGE_TAG:-latest}
+    container_name: mojo-live-tts
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      MOJO_DATA_DIR: /data
+      HF_HOME: /data/huggingface
+      HOST: 0.0.0.0
+      PORT: "8000"
+      FORWARDED_ALLOW_IPS: "*"
+    ports:
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - mojo-data:/data
+    networks:
+      default: {}
+      mojo-gpu:
+        aliases:
+          - mojo-tts
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    stop_grace_period: 30s
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/readyz || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 180s
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
+
+volumes:
+  mojo-data:
+    name: mojo-live-tts-data
+
+networks:
+  mojo-gpu:
+    external: true
+    name: mojo-gpu_default

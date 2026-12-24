@@ -14,6 +14,9 @@
 FROM python:3.11-slim AS runtime
 
 ARG INSTALL_ENGINE=0
+# Chỉ dùng khi INSTALL_ENGINE=1: wheel torch CUDA cho Linux x86_64.
+ARG TORCH_VERSION=2.8.0
+ARG TORCH_INDEX_URL=https://download.pytorch.org/whl/cu128
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -21,9 +24,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
 # ffmpeg: cần cho mp3/opus/aac (wav/flac/pcm không cần).
-# libsndfile1: soundfile. curl: healthcheck.
+# libsndfile1: soundfile. libgomp1: torch/CUDA. curl: healthcheck.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 curl ca-certificates \
+    && apt-get install -y --no-install-recommends ffmpeg libsndfile1 libgomp1 curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -39,10 +42,13 @@ COPY llms.txt AGENTS.md ./
 RUN pip install --upgrade pip && pip install .
 
 # Engine (submodule fork INNORIA/Mj-OmniVoice). Chỉ cài khi INSTALL_ENGINE=1.
-# Luôn copy để image giữ đúng mã nguồn engine đã pin; nếu không cài thì
-# MOJO_ENGINE=omnivoice sẽ báo engine_unavailable.
+# Cài torch CUDA trước để pip không kéo bản torch khác; engine pin torch 2.8.0/cu128.
 COPY engine ./engine
-RUN if [ "${INSTALL_ENGINE}" = "1" ]; then pip install ./engine; fi
+RUN if [ "${INSTALL_ENGINE}" = "1" ]; then \
+      pip install "torch==${TORCH_VERSION}" "torchaudio==${TORCH_VERSION}" \
+        --index-url "${TORCH_INDEX_URL}" && \
+      pip install ./engine; \
+    fi
 
 RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin mojo \
     && mkdir -p /data \
