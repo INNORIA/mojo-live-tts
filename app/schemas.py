@@ -224,6 +224,7 @@ class VoiceListOut(BaseModel):
     limit: int
     offset: int
     has_more: bool
+    default_voice_id: Optional[str] = None
 
 
 class FacetValueOut(BaseModel):

@@ -39,6 +39,9 @@ MOJO_OMNIVOICE_ENABLE_ASR=0
 MOJO_DEFAULT_NUM_STEP=
 MOJO_DEFAULT_SPEED=
 MOJO_PREWARM_VOICE_IDS=
+# Chỉ công bố 200 giọng đã chọn; 5 giọng featured đứng đầu /v1/voices
+MOJO_VOICE_PUBLISH_FILE=/data/published-voices.json
+MOJO_DEFAULT_VOICE_ID=ede99b3e-7405-5018-bf2b-2318852fdbb1
 MOJO_TTS_QUEUE_TIMEOUT_SECONDS=300
 
 # ASR / LLM (chạy cùng stack)

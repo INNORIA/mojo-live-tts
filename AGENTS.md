@@ -30,6 +30,11 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
 | Usage | `GET /v1/usage/summary?days=14` (có `by_service`), `GET /v1/usage/requests?service=asr`, `GET /v1/usage/requests/{id}` |
 | Tải audio cũ | `GET /v1/usage/requests/{id}/audio` |
 
+Catalog chỉ công bố các `voice_id` trong `MOJO_VOICE_PUBLISH_FILE` (mặc định
+`MOJO_DEFAULT_VOICE_ID` = `ede99b3e-7405-5018-bf2b-2318852fdbb1`, "Nhi - Southern Vietnamese News").
+5 giọng `featured_voice_ids` đứng đầu `GET /v1/voices`; cập nhật manifest để bổ sung/đổi mặc định,
+không cần sửa code hay restart.
+
 Chưa có `/v1/agent/converse`: Robot Agent ghép luồng ASR → LLM → `/v1/tts/stream` theo câu.
 Một API key dùng cho cả 3 dịch vụ, nhưng **quota tháng tính riêng**: TTS = ký tự, ASR = giây
 audio, LLM = token; `429 quota_exceeded` kèm `X-Mojo-Quota-*` của dịch vụ tương ứng.

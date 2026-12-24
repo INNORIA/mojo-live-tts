@@ -130,6 +130,11 @@ curl -s "$BASE_URL/v1/voices/000ed103-4f38-56bf-a455-76e33ca09484"
 curl -s "$BASE_URL/v1/voices/000ed103-4f38-56bf-a455-76e33ca09484/sample" -o sample.mp3
 ```
 
+Response `GET /v1/voices` có thêm `default_voice_id` (giọng mặc định). Catalog chỉ công bố
+nhóm giọng đã chọn qua `MOJO_VOICE_PUBLISH_FILE`: 5 giọng featured đứng đầu `sort=recommended`
+theo thứ tự khai báo; giọng chưa publish trả `404 voice_not_found` ở `/v1/voices/{id}`,
+`/sample` và khi dùng làm `voice_id` cho `/v1/tts`.
+
 Mỗi phần tử trong `data` (và `GET /v1/voices/{id}`) có dạng:
 
 ```json

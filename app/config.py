@@ -104,6 +104,8 @@ class Settings:
     voice_sync_interval_seconds: int = 6 * 3600
     voice_sync_on_startup: bool = True
     voice_fetch_timeout_seconds: float = 60.0
+    default_voice_id: str = ""
+    voice_publish_file: str = ""
 
     audio_retention_days: int = 14
     cleanup_interval_seconds: int = 3600
@@ -291,6 +293,8 @@ class Settings:
             voice_sync_interval_seconds=_env_int("MOJO_VOICE_SYNC_INTERVAL_SECONDS", 6 * 3600),
             voice_sync_on_startup=_env_bool("MOJO_VOICE_SYNC_ON_STARTUP", True),
             voice_fetch_timeout_seconds=_env_float("MOJO_VOICE_FETCH_TIMEOUT_SECONDS", 60.0),
+            default_voice_id=(_env("MOJO_DEFAULT_VOICE_ID", "") or "").strip(),
+            voice_publish_file=(_env("MOJO_VOICE_PUBLISH_FILE", "") or "").strip(),
             audio_retention_days=_env_int("MOJO_AUDIO_RETENTION_DAYS", 14),
             cleanup_interval_seconds=_env_int("MOJO_CLEANUP_INTERVAL_SECONDS", 3600),
             default_rate_limit_rpm=_env_int("MOJO_DEFAULT_RATE_LIMIT_RPM", 60),

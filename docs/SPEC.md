@@ -186,6 +186,10 @@ Native `POST /v1/tts`:
   prewarm `VoiceClonePrompt` cho `MOJO_PREWARM_VOICE_IDS` để xoá độ trễ lần dùng đầu.
 - `GET /v1/voices`: query `q`, `language`, `gender`, `provider`, `accent`, `tag`,
   `cloneable`, `sort=recommended|name|popular`, `limit` (1..100, mặc định 24), `offset`.
+  Trả thêm `default_voice_id`. Khi `MOJO_VOICE_PUBLISH_FILE` được cấu hình, chỉ các ID trong
+  `published_voice_ids` được công bố (`facets`, `GET /v1/voices/{id}`, `/sample` và clone TTS
+  đều tuân theo); `featured_voice_ids` đứng đầu khi `sort=recommended`; manifest reload khi file
+  đổi, `MOJO_DEFAULT_VOICE_ID` ghi đè `default_voice_id`.
 - Sample audio được proxy qua `/v1/voices/{id}/sample`, cache đĩa, kiểm tra sha256 nếu có.
 
 ## 5. Admin API (`/api/admin`)

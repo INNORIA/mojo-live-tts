@@ -11,13 +11,14 @@ import os
 import time
 import unicodedata
 from collections import Counter, defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import unquote, urlparse
 
 import httpx
-from sqlalchemy import and_, delete, func, or_, select
+from sqlalchemy import and_, case, delete, func, or_, select
 
 from app.audio import write_atomic
 from app.db import Database, Voice, VoiceSyncRun
@@ -39,6 +40,64 @@ class SampleUnavailableError(RuntimeError):
 
 class VoiceSyncError(RuntimeError):
     pass
+
+
+@dataclass(frozen=True)
+class PublishConfig:
+    """Curated voice publish manifest (empty ``published_ids`` = publish all)."""
+
+    default_voice_id: str = ""
+    featured_voice_ids: tuple[str, ...] = ()
+    published_ids: frozenset[str] = frozenset()
+
+    @property
+    def active(self) -> bool:
+        return bool(self.published_ids)
+
+
+def _id_list(raw: Any) -> list[str]:
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.replace("\n", ",").split(",")]
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str):
+            val = item.strip()
+            if val and val not in out:
+                out.append(val)
+    return out
+
+
+def load_publish_config(settings: Any) -> PublishConfig:
+    """Read ``MOJO_VOICE_PUBLISH_FILE`` (JSON manifest or plain ID list).
+
+    Manifest keys: ``default_voice_id``, ``featured_voice_ids`` (shown first in
+    that exact order), ``published_voice_ids`` (the only voices exposed by the
+    public catalog and usable for voice cloning). ``MOJO_DEFAULT_VOICE_ID`` wins
+    over the file's ``default_voice_id``.
+    """
+    file_default = ""
+    published: list[str] = []
+    featured: tuple[str, ...] = ()
+    file_raw = getattr(settings, "voice_publish_file", "") or ""
+    if file_raw:
+        path = Path(file_raw)
+        if path.is_file():
+            try:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(payload, dict):
+                    published = _id_list(payload.get("published_voice_ids") or payload.get("voices"))
+                    featured = tuple(_id_list(payload.get("featured_voice_ids")))
+                    file_default = str(payload.get("default_voice_id") or "").strip()
+                else:
+                    published = _id_list(payload)
+            except Exception:
+                logger.warning("Could not read voice publish file %s", path, exc_info=True)
+    default_id = (getattr(settings, "default_voice_id", "") or "").strip() or file_default
+    if default_id and published and default_id not in published:
+        published = [default_id] + published
+    return PublishConfig(default_id, featured, frozenset(published))
 
 
 def normalize_search(value: str) -> str:
@@ -272,6 +331,24 @@ class VoiceCatalog:
         self._file_locks: dict[str, asyncio.Lock] = {}
         self._facets_cache: tuple[float, dict[str, Any]] | None = None
         self._facets_ttl = 30.0
+        self._publish_key: tuple[int, int] | None = None
+        self._publish = PublishConfig()
+
+    def publish_config(self) -> PublishConfig:
+        """Return publish manifest, hot-reloaded when the file changes."""
+        file_raw = getattr(self.settings, "voice_publish_file", "") or ""
+        key: tuple[int, int] | None = None
+        if file_raw:
+            try:
+                st = Path(file_raw).stat()
+                key = (st.st_mtime_ns, st.st_size)
+            except OSError:
+                key = None
+        if key != self._publish_key:
+            self._publish = load_publish_config(self.settings)
+            self._publish_key = key
+            self._facets_cache = None
+        return self._publish
 
     # ------------------------------------------------------------------
     # Cache/meta helpers
@@ -527,6 +604,9 @@ class VoiceCatalog:
         return and_(base, Voice.has_transcript.is_(True))
 
     async def get_voice(self, voice_id: str) -> Voice | None:
+        cfg = self.publish_config()
+        if cfg.active and voice_id not in cfg.published_ids:
+            return None
         async with self.db.sessionmaker() as session:
             return await session.get(Voice, voice_id)
 
@@ -545,7 +625,10 @@ class VoiceCatalog:
         limit: int = 24,
         offset: int = 0,
     ) -> dict[str, Any]:
+        cfg = self.publish_config()
         conditions = []
+        if cfg.active:
+            conditions.append(Voice.id.in_(cfg.published_ids))
         if q and q.strip():
             normalized = normalize_search(q)[:200]
             for token in normalized.split()[:8]:
@@ -583,7 +666,11 @@ class VoiceCatalog:
                 Voice.name.asc(),
             ]
         else:  # recommended
-            order_by = [
+            order_by = []
+            if cfg.featured_voice_ids:
+                featured_positions = {vid: i for i, vid in enumerate(cfg.featured_voice_ids)}
+                order_by.append(case(featured_positions, value=Voice.id).asc().nulls_last())
+            order_by += [
                 Voice.rank_all.is_(None),
                 Voice.rank_all.asc(),
                 Voice.has_transcript.desc(),
@@ -622,6 +709,7 @@ class VoiceCatalog:
             "limit": limit,
             "offset": offset,
             "has_more": offset + len(items) < total,
+            "default_voice_id": cfg.default_voice_id or None,
         }
 
     async def facets(self) -> dict[str, Any]:
@@ -632,6 +720,7 @@ class VoiceCatalog:
             rows = (
                 await session.execute(
                     select(
+                        Voice.id,
                         Voice.language_primary,
                         Voice.gender,
                         Voice.provider,
@@ -644,6 +733,9 @@ class VoiceCatalog:
                     )
                 )
             ).all()
+        cfg = self.publish_config()
+        if cfg.active:
+            rows = [row for row in rows if row.id in cfg.published_ids]
         total = len(rows)
         languages: Counter[str] = Counter()
         genders: Counter[str] = Counter()
@@ -704,7 +796,8 @@ class VoiceCatalog:
                 ).scalar_one()
             )
         latest = await self.latest_run()
-        return {
+        cfg = self.publish_config()
+        result = {
             "count": count,
             "cloneable_count": cloneable or 0,
             "syncing": self._syncing,
@@ -715,6 +808,20 @@ class VoiceCatalog:
             "asr_available": self.engine_manager.asr_available,
             "latest_run": serialize_sync_run(latest),
         }
+        if cfg.active:
+            async with self.db.sessionmaker() as session:
+                result["published_count"] = int(
+                    (
+                        await session.execute(
+                            select(func.count())
+                            .select_from(Voice)
+                            .where(Voice.id.in_(cfg.published_ids))
+                        )
+                    ).scalar_one()
+                )
+            result["catalog_count"] = count
+            result["default_voice_id"] = cfg.default_voice_id or None
+        return result
 
     # ------------------------------------------------------------------
     # Sample audio

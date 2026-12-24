@@ -88,8 +88,10 @@
 
 - `GET /v1/voices` (public) — query: `q`, `language` (e.g. vi, en), `gender` (male/female),
   `provider`, `accent`, `tag`, `style`, `cloneable=true`, `sort=recommended|name|popular`,
-  `limit` 1..100 (default 24), `offset`.
-- `GET /v1/voices/facets` — counts for filters.
+  `limit` 1..100 (default 24), `offset`. Returns `default_voice_id`.
+  Only curated voices in `MOJO_VOICE_PUBLISH_FILE` are published (5 featured voices first);
+  unpublished voice IDs return `404 voice_not_found`.
+- `GET /v1/voices/facets` — counts for filters (published voices only).
 - `GET /v1/voices/{voice_id}` — voice detail (`sample.preview_url` = `/v1/voices/{id}/sample`).
 - `GET /v1/voices/{voice_id}/sample` — sample audio (proxied, cached, ETag).
 - Clone a voice only if `cloneable=true`. If `sample.has_transcript=false`, the server needs
