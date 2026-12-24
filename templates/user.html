@@ -40,9 +40,7 @@
     <div class="auth-foot">
       <span>Chưa có key? Liên hệ quản trị viên.</span>
       <span>
-        <a href="/admin">Trang quản trị</a>
-        {% if docs_enabled %} · <a href="/docs">API docs</a>{% endif %}
-        · <a href="/agent-guide.md">Agent guide</a>
+        {% if docs_enabled %}<a href="/docs">API docs</a> · {% endif %}<a href="/agent-guide.md">Agent guide</a>
       </span>
     </div>
   </div>
