@@ -11,6 +11,8 @@ key được cấp. Các endpoint v1 giữ tương thích ngược với bản M
 - Catalog giọng: đồng bộ từ `https://s3.iz.io.vn/voice-data/voices.json` (2.689 giọng nguồn),
   trong đó **200 giọng được công bố** qua `MOJO_VOICE_PUBLISH_FILE` (5 featured đứng đầu, đổi
   không cần sửa code/restart); nghe thử, tìm kiếm/lọc, dùng giọng catalog làm reference để **clone**.
+  Khi bật `MOJO_VOICE_ALLOW_UNPUBLISHED_ID=1`, client biết `voice_id` từ voice DB vẫn có thể gọi
+  TTS với ID đó (đủ auth/quota/audit), còn `/v1/voices*` giữ nguyên 200 giọng công bố.
 - API chuẩn OpenAI: `GET /v1/models` (3 model TTS/ASR/LLM), `POST /v1/audio/speech`,
   `POST /v1/audio/transcriptions`, `POST /v1/chat/completions` (JSON/SSE); dùng chung
   `base_url` + một API key cho OpenAI SDK, alias phổ biến (`tts-1`, `whisper-1`, `gpt-4o-mini`, …)
@@ -127,7 +129,7 @@ Danh sách đầy đủ có chú thích trong [`.env.example`](.env.example).
 | Lưu trữ | `MOJO_DATA_DIR` (mặc định `./data`; SQLite `mojo.db`, audio, cache catalog, prompt cache), `MOJO_DATABASE_URL`, `MOJO_AUDIO_RETENTION_DAYS` (mặc định 14, `0` = giữ mãi), `MOJO_CLEANUP_INTERVAL_SECONDS` |
 | Engine | `MOJO_ENGINE` (`omnivoice`/`fake`), `MOJO_OMNIVOICE_MODEL`, `MOJO_OMNIVOICE_DEVICE` (`auto`/`cuda`/`mps`/`cpu`), `MOJO_OMNIVOICE_DTYPE`, `MOJO_OMNIVOICE_ENABLE_ASR` (mặc định `0`), `MOJO_OMNIVOICE_ASR_MODEL`, `MOJO_DEFAULT_NUM_STEP`, `MOJO_DEFAULT_SPEED`, `MOJO_PREWARM_VOICE_IDS`, `MOJO_FAKE_ENGINE_DELAY_MS`, `MOJO_TTS_QUEUE_TIMEOUT_SECONDS`, `MOJO_FFMPEG_BIN` |
 | ASR / LLM | `MOJO_ASR_BASE_URL` (`http://mojo-asr:8002/v1`), `MOJO_ASR_MODEL` (`cohere`, served alias), `MOJO_ASR_HF_MODEL` (HF id cho compose), `MOJO_ASR_MAX_FILE_BYTES`, `MOJO_LLM_BASE_URL` (`http://mojo-llm:8000/v1`), `MOJO_LLM_MODEL`, `MOJO_INTERNAL_AI_KEY`, `MOJO_AI_TIMEOUT_SECONDS`, `MOJO_DEPLOY_GITHUB_TOKEN`, `MOJO_DEPLOY_GITHUB_REPO`, `MOJO_DEPLOY_GITHUB_WORKFLOW` |
-| Catalog | `MOJO_VOICE_DATA_URL`, `MOJO_VOICE_SYNC_INTERVAL_SECONDS` (≥ 30, mặc định 21600), `MOJO_VOICE_SYNC_ON_STARTUP`, `MOJO_VOICE_FETCH_TIMEOUT_SECONDS`, `MOJO_VOICE_PUBLISH_FILE` (manifest giọng publish + 5 giọng featured đầu bảng, hot-reload), `MOJO_DEFAULT_VOICE_ID` (ghi đè giọng mặc định) |
+| Catalog | `MOJO_VOICE_DATA_URL`, `MOJO_VOICE_SYNC_INTERVAL_SECONDS` (≥ 30, mặc định 21600), `MOJO_VOICE_SYNC_ON_STARTUP`, `MOJO_VOICE_FETCH_TIMEOUT_SECONDS`, `MOJO_VOICE_PUBLISH_FILE` (manifest giọng publish + 5 giọng featured đầu bảng, hot-reload), `MOJO_DEFAULT_VOICE_ID` (ghi đè giọng mặc định), `MOJO_VOICE_ALLOW_UNPUBLISHED_ID` (opt-in cho phép TTS theo `voice_id` ngoài manifest, mặc định `0`) |
 | Giới hạn API | `MOJO_MAX_TEXT_CHARS` (100..50000, mặc định 5000), `MOJO_DEFAULT_FORMAT`, `MOJO_DEFAULT_RATE_LIMIT_RPM`, `MOJO_DEFAULT_MONTHLY_CHAR_LIMIT`, `MOJO_DEFAULT_MONTHLY_ASR_SECONDS_LIMIT`, `MOJO_DEFAULT_MONTHLY_LLM_TOKENS_LIMIT`, `MOJO_MAX_BODY_BYTES`, `MOJO_CORS_ORIGINS` |
 | Vận hành | `MOJO_METRICS_TOKEN`, `MOJO_ENABLE_DOCS`, `MOJO_PUBLIC_BASE_URL`, `HOST`, `PORT`, `WEB_CONCURRENCY` |
 

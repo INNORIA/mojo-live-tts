@@ -106,6 +106,7 @@ class Settings:
     voice_fetch_timeout_seconds: float = 60.0
     default_voice_id: str = ""
     voice_publish_file: str = ""
+    voice_allow_unpublished_ids: bool = False
 
     audio_retention_days: int = 14
     cleanup_interval_seconds: int = 3600
@@ -295,6 +296,7 @@ class Settings:
             voice_fetch_timeout_seconds=_env_float("MOJO_VOICE_FETCH_TIMEOUT_SECONDS", 60.0),
             default_voice_id=(_env("MOJO_DEFAULT_VOICE_ID", "") or "").strip(),
             voice_publish_file=(_env("MOJO_VOICE_PUBLISH_FILE", "") or "").strip(),
+            voice_allow_unpublished_ids=_env_bool("MOJO_VOICE_ALLOW_UNPUBLISHED_ID", False),
             audio_retention_days=_env_int("MOJO_AUDIO_RETENTION_DAYS", 14),
             cleanup_interval_seconds=_env_int("MOJO_CLEANUP_INTERVAL_SECONDS", 3600),
             default_rate_limit_rpm=_env_int("MOJO_DEFAULT_RATE_LIMIT_RPM", 60),

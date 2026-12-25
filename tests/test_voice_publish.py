@@ -122,3 +122,74 @@ async def test_without_manifest_full_catalog(client: httpx.AsyncClient) -> None:
     assert r.status_code == 200
     assert r.json()["total"] == 4
     assert r.json()["default_voice_id"] is None
+
+
+async def test_allow_unpublished_ids_opt_in_for_tts_only(tmp_path: Path) -> None:
+    """With the opt-in flag, TTS accepts any known DB voice ID while the public catalog stays curated."""
+    from app.config import Settings
+
+    assert Settings().voice_allow_unpublished_ids is False
+
+    manifest = tmp_path / "published.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "default_voice_id": "voice-vi-male",
+                "featured_voice_ids": ["voice-vi-male"],
+                "published_voice_ids": ["voice-vi-male"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    async with _app_client(
+        tmp_path,
+        voice_publish_file=str(manifest),
+        voice_allow_unpublished_ids=True,
+    ) as client:
+        raw = await make_key(client)
+        headers = bearer(raw)
+
+        # Public catalog, details, samples and facets still expose only the manifest.
+        assert (await client.get("/v1/voices")).json()["total"] == 1
+        assert (await client.get("/v1/voices/facets")).json()["total"] == 1
+        assert_error(await client.get("/v1/voices/voice-clone"), 404, "voice_not_found")
+        assert_error(await client.get("/v1/voices/voice-clone/sample"), 404, "voice_not_found")
+
+        # All three TTS entry points accept an unpublished-but-known DB ID.
+        r = await client.post(
+            "/v1/tts", json={"text": "Xin chào", "voice_id": "voice-clone"}, headers=headers
+        )
+        assert r.status_code == 200, r.text
+        assert r.content
+
+        r = await client.post(
+            "/v1/audio/speech",
+            json={"input": "Xin chào", "voice": "voice-clone"},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        assert r.content
+
+        r = await client.post(
+            "/v1/tts/stream",
+            json={"text": "Xin chào.", "voice_id": "voice-clone"},
+            headers=headers,
+        )
+        assert r.status_code == 200, r.text
+        assert '"type":"done"' in r.text
+
+        # Publish bypass does not skip cloneability/DB existence checks.
+        assert_error(
+            await client.post(
+                "/v1/tts", json={"text": "Xin chào", "voice_id": "voice-design"}, headers=headers
+            ),
+            400,
+            "voice_not_cloneable",
+        )
+        assert_error(
+            await client.post(
+                "/v1/tts", json={"text": "Xin chào", "voice_id": "does-not-exist"}, headers=headers
+            ),
+            404,
+            "voice_not_found",
+        )

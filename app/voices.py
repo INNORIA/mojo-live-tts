@@ -603,9 +603,16 @@ class VoiceCatalog:
             return base
         return and_(base, Voice.has_transcript.is_(True))
 
-    async def get_voice(self, voice_id: str) -> Voice | None:
+    async def get_voice(self, voice_id: str, *, allow_unpublished: bool = False) -> Voice | None:
+        """Look up a voice; ``allow_unpublished`` is honoured only when the server
+        opts in via ``MOJO_VOICE_ALLOW_UNPUBLISHED_ID`` (TTS resolution only).
+        Public catalog, details and sample endpoints always use the allowlist.
+        """
         cfg = self.publish_config()
-        if cfg.active and voice_id not in cfg.published_ids:
+        bypass = allow_unpublished and bool(
+            getattr(self.settings, "voice_allow_unpublished_ids", False)
+        )
+        if cfg.active and not bypass and voice_id not in cfg.published_ids:
             return None
         async with self.db.sessionmaker() as session:
             return await session.get(Voice, voice_id)

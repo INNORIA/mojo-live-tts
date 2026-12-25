@@ -99,7 +99,10 @@
   `provider`, `accent`, `tag`, `style`, `cloneable=true`, `sort=recommended|name|popular`,
   `limit` 1..100 (default 24), `offset`. Returns `default_voice_id`.
   Only curated voices in `MOJO_VOICE_PUBLISH_FILE` are published (5 featured voices first);
-  unpublished voice IDs return `404 voice_not_found`.
+  unpublished voice IDs return `404 voice_not_found` in catalog/detail/sample endpoints and in TTS
+  unless the server sets `MOJO_VOICE_ALLOW_UNPUBLISHED_ID=1`. With that opt-in flag, `/v1/tts`,
+  `/v1/audio/speech` and `/v1/tts/stream` accept any `voice_id` present in the synced voice DB
+  (auth, quota, idempotency, usage and cloneability checks still apply); the public catalog stays curated.
 - `GET /v1/voices/facets` — counts for filters (published voices only).
 - `GET /v1/voices/{voice_id}` — voice detail (`sample.preview_url` = `/v1/voices/{id}/sample`).
 - `GET /v1/voices/{voice_id}/sample` — sample audio (proxied, cached, ETag).

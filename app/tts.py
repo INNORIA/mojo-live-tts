@@ -659,7 +659,7 @@ class TTSService:
         ref_audio_path = None
         ref_text = None
         if job.mode == "clone" and job.voice_id:
-            voice = await self.catalog.get_voice(job.voice_id)
+            voice = await self.catalog.get_voice(job.voice_id, allow_unpublished=True)
             if voice is None:
                 raise APIError(
                     404,

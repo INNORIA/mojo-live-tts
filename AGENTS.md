@@ -40,7 +40,9 @@ Trong repo này, `AGENTS.md` cũng là hướng dẫn để Agent phát triển/
 Catalog chỉ công bố các `voice_id` trong `MOJO_VOICE_PUBLISH_FILE` (mặc định
 `MOJO_DEFAULT_VOICE_ID` = `ede99b3e-7405-5018-bf2b-2318852fdbb1`, "Nhi - Southern Vietnamese News").
 5 giọng `featured_voice_ids` đứng đầu `GET /v1/voices`; cập nhật manifest để bổ sung/đổi mặc định,
-không cần sửa code hay restart.
+không cần sửa code hay restart. Khi bật `MOJO_VOICE_ALLOW_UNPUBLISHED_ID=1`, `/v1/tts`,
+`/v1/audio/speech`, `/v1/tts/stream` cũng chấp nhận `voice_id` bất kỳ có trong voice DB đã sync
+(vẫn đủ auth/quota/audit); `/v1/voices*` giữ nguyên danh sách publish.
 
 Chưa có `/v1/agent/converse`: Robot Agent ghép luồng ASR → LLM → `/v1/tts/stream` theo câu.
 Một API key dùng cho cả 3 dịch vụ, nhưng **quota tháng tính riêng**: TTS = ký tự, ASR = giây

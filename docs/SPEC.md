@@ -201,9 +201,13 @@ Native `POST /v1/tts`:
 - `GET /v1/voices`: query `q`, `language`, `gender`, `provider`, `accent`, `tag`,
   `cloneable`, `sort=recommended|name|popular`, `limit` (1..100, mặc định 24), `offset`.
   Trả thêm `default_voice_id`. Khi `MOJO_VOICE_PUBLISH_FILE` được cấu hình, chỉ các ID trong
-  `published_voice_ids` được công bố (`facets`, `GET /v1/voices/{id}`, `/sample` và clone TTS
-  đều tuân theo); `featured_voice_ids` đứng đầu khi `sort=recommended`; manifest reload khi file
-  đổi, `MOJO_DEFAULT_VOICE_ID` ghi đè `default_voice_id`.
+  `published_voice_ids` được công bố (`facets`, `GET /v1/voices/{id}` và `/sample` đều tuân theo);
+  `featured_voice_ids` đứng đầu khi `sort=recommended`; manifest reload khi file đổi,
+  `MOJO_DEFAULT_VOICE_ID` ghi đè `default_voice_id`. Khi `MOJO_VOICE_ALLOW_UNPUBLISHED_ID=1`,
+  ba endpoint TTS (`/v1/tts`, `/v1/audio/speech`, `/v1/tts/stream`) chấp nhận thêm mọi `voice_id`
+  có trong voice DB đã sync (vẫn kiểm tra auth, quota, cloneability, idempotency, usage/audit);
+  catalog công bố vẫn giữ nguyên danh sách manifest. Mặc định flag = `0`, ID ngoài manifest trả
+  `404 voice_not_found`.
 - Sample audio được proxy qua `/v1/voices/{id}/sample`, cache đĩa, kiểm tra sha256 nếu có.
 
 ## 5. Admin API (`/api/admin`)

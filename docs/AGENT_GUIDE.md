@@ -142,8 +142,11 @@ curl -s "$BASE_URL/v1/voices/000ed103-4f38-56bf-a455-76e33ca09484/sample" -o sam
 
 Response `GET /v1/voices` có thêm `default_voice_id` (giọng mặc định). Catalog chỉ công bố
 nhóm giọng đã chọn qua `MOJO_VOICE_PUBLISH_FILE`: 5 giọng featured đứng đầu `sort=recommended`
-theo thứ tự khai báo; giọng chưa publish trả `404 voice_not_found` ở `/v1/voices/{id}`,
-`/sample` và khi dùng làm `voice_id` cho `/v1/tts`.
+theo thứ tự khai báo; giọng chưa publish trả `404 voice_not_found` ở `/v1/voices/{id}` và
+`/sample`, và ở `/v1/tts` trừ khi server bật `MOJO_VOICE_ALLOW_UNPUBLISHED_ID=1`. Khi flag này
+bật, `/v1/tts`, `/v1/audio/speech` và `/v1/tts/stream` nhận mọi `voice_id` có trong voice DB
+đã sync (vẫn áp auth, rate limit, quota ký tự, idempotency, usage/audit và kiểm tra cloneable),
+còn `/v1/voices*` vẫn chỉ liệt kê nhóm đã publish.
 
 Mỗi phần tử trong `data` (và `GET /v1/voices/{id}`) có dạng:
 
